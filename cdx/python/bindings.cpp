@@ -25,6 +25,7 @@
 #include "cdx/renderer.hpp"
 #include "cdx/expr.hpp"
 #include "cdx/analysis.hpp"
+#include "cdx/detection.hpp"
 
 #include <atomic>
 #include <memory>
@@ -301,6 +302,28 @@ PYBIND11_MODULE(cdx, m) {
              "and infinity (multiplicity |p-q|-1 when |p-q| >= 2). Total "
              "count is 2*degree(a)-2 (Riemann-Hurwitz). Infinity is "
              "complex(float('inf'), 0).")
+        .def("jet",
+             [](const RationalMap& m, Cplx z, Cplx a) {
+                 const MapJet j = m.jet(z, a);
+                 if (!j.ok) throw std::domain_error("jet: (z, a) is at a pole");
+                 py::dict d;
+                 d["f"] = j.f; d["fz"] = j.fz; d["fzz"] = j.fzz; d["fa"] = j.fa; d["fza"] = j.fza;
+                 return d;
+             },
+             py::arg("z"), py::arg("a"),
+             "dict f, fz, fzz, fa, fza: the exact local 2-jet in (z, a). Raises at a pole.")
+        .def("param_deriv", &RationalMap::param_deriv, py::arg("z"), py::arg("a"),
+             "df/da at (z, a), exact (param_power / parameter-tracking poles / P/Q "
+             "coefficients differentiated forward-mode).")
+        .def("has_parameter", &RationalMap::has_parameter)
+        .def("fraction",
+             [](const RationalMap& m, Cplx a) {
+                 std::vector<Cplx> N, D;
+                 m.fraction(a, N, D);
+                 return py::make_tuple(N, D);
+             },
+             py::arg("a"),
+             "(N, D): the map as N(z)/D(z) at a, coefficients ascending (not reduced).")
         .def("free_critical_points",
              [](const RationalMap& m, Cplx a) {
                  return m.free_critical_points(a, m.distinct_critical_points(a),
@@ -668,6 +691,84 @@ PYBIND11_MODULE(cdx, m) {
             return std::string("<cdx.CancelToken cancelled=") +
                    (t.is_cancelled() ? "True>" : "False>");
         });
+
+    // ---- detection (cdx/detection.hpp) -------------------------------------------
+    py::class_<PreimageResult>(m, "PreimageResult")
+        .def_readonly("levels", &PreimageResult::levels)
+        .def_readonly("total", &PreimageResult::total)
+        .def_readonly("capped", &PreimageResult::capped)
+        .def_readonly("cancelled", &PreimageResult::cancelled)
+        .def_readonly("max_residual", &PreimageResult::max_residual);
+    py::class_<FinderResult>(m, "FinderResult")
+        .def_readonly("converged", &FinderResult::converged)
+        .def_readonly("cancelled", &FinderResult::cancelled)
+        .def_readonly("kind", &FinderResult::kind)
+        .def_readonly("a", &FinderResult::a)
+        .def_readonly("z", &FinderResult::z)
+        .def_readonly("critical_index", &FinderResult::critical_index)
+        .def_readonly("period", &FinderResult::period)
+        .def_readonly("preperiod", &FinderResult::preperiod)
+        .def_readonly("p", &FinderResult::p)
+        .def_readonly("q", &FinderResult::q)
+        .def_readonly("multiplier", &FinderResult::multiplier)
+        .def_readonly("iterations", &FinderResult::iterations)
+        .def_readonly("residual", &FinderResult::residual)
+        .def_readonly("method", &FinderResult::method)
+        .def_readonly("message", &FinderResult::message)
+        .def_property_readonly("certainty", &FinderResult::certainty)
+        .def("__repr__", [](const FinderResult& r) {
+            return "<cdx.FinderResult " + r.kind + (r.converged ? " a=(" + std::to_string(r.a.real()) +
+                   "," + std::to_string(r.a.imag()) + ") " + r.certainty() : " failed: " + r.message) + ">";
+        });
+    auto cancel_ptr = [](std::shared_ptr<CancelToken> c) -> const std::atomic<bool>* {
+        return c ? c->ptr() : nullptr;
+    };
+    m.def("preimages",
+          [cancel_ptr](const RationalMap& map, Cplx a, Cplx w, int depth, int max_points,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return preimages(map, a, w, depth, max_points, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a"), py::arg("w"), py::arg("depth"), py::arg("max_points") = 4096,
+          py::arg("cancel") = nullptr,
+          "Level-1..depth pre-images of w (complex('inf') for infinity); see cdx/detection.hpp.");
+    m.def("choose_critical_index", &choose_critical_index, py::arg("map"), py::arg("a"),
+          py::arg("budget") = 500);
+    m.def("detected_period", &detected_period, py::arg("map"), py::arg("a"),
+          py::arg("critical_index"), py::arg("budget") = 2000);
+    m.def("find_centre",
+          [cancel_ptr](const RationalMap& map, Cplx a0, int period, int critical_index,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_centre(map, a0, period, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a0"), py::arg("period"), py::arg("critical_index") = 0,
+          py::arg("cancel") = nullptr);
+    m.def("find_bifurcation",
+          [cancel_ptr](const RationalMap& map, Cplx centre, int period, int p, int q,
+                       int critical_index, std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_bifurcation(map, centre, period, p, q, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("centre"), py::arg("period"), py::arg("p"), py::arg("q"),
+          py::arg("critical_index") = 0, py::arg("cancel") = nullptr,
+          "p = 0, q = 1: the component's root (lambda = 1).");
+    m.def("find_misiurewicz",
+          [cancel_ptr](const RationalMap& map, Cplx a0, int k, int p, int critical_index,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_misiurewicz(map, a0, k, p, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a0"), py::arg("preperiod"), py::arg("period"),
+          py::arg("critical_index") = 0, py::arg("cancel") = nullptr);
+    m.def("component_boundary",
+          [cancel_ptr](const RationalMap& map, Cplx centre, int period, int critical_index,
+                       int samples, std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return component_boundary(map, centre, period, critical_index, samples, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("centre"), py::arg("period"), py::arg("critical_index") = 0,
+          py::arg("samples") = 128, py::arg("cancel") = nullptr);
 
     // ---- Renderer ----------------------------------------------------------
     py::class_<Renderer>(m, "Renderer")
