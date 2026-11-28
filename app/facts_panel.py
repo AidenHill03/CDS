@@ -318,6 +318,12 @@ class FactsPanel(QWidget):
         self._found_rows = QVBoxLayout()
         self._found_rows.setSpacing(4)
         found.addLayout(self._found_rows)
+        self.clear_found_button = QPushButton("Clear found")
+        self.clear_found_button.setProperty("role", "link")
+        self.clear_found_button.setToolTip("Forget the points found for this family")
+        self.clear_found_button.clicked.connect(lambda: self._on_clear_found and self._on_clear_found())
+        found.addWidget(self.clear_found_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self._on_clear_found: Callable[[], None] | None = None
         self._found_group.hide()
         layout.addWidget(self._found_group)
 
@@ -384,14 +390,17 @@ class FactsPanel(QWidget):
         return self.tables_toggle.isChecked()
 
     # ---- found in the parameter plane -----------------------------------------------
-    def set_found(self, items: list[tuple[str, str, str, Callable[[], None] | None]]) -> None:
-        """Rows of (label, value, color token, on_click) -- e.g. ("Centre, period 3",
-        "−0.1226 + 0.7449i", "amber", <set a there>). Empty hides the section."""
+    def set_found(self, items: list[tuple]) -> None:
+        """Rows of (label, value, color token, on_click[, tooltip]) -- e.g.
+        ("Centre, period 3", "−0.1226 + 0.7449i", "amber", <set a there>).
+        Empty hides the section."""
         while self._found_rows.count():
             w = self._found_rows.takeAt(0).widget()
             if w is not None:
                 w.deleteLater()
-        for label, value, color, on_click in items:
+        for item in items:
+            label, value, color, on_click = item[:4]
+            tip = item[4] if len(item) > 4 else ""
             button = QPushButton(self._found_group)
             button.setProperty("role", "foundRow")
             button.setFlat(True)
@@ -409,9 +418,12 @@ class FactsPanel(QWidget):
             button.setAccessibleName(f"{label}: {value}")
             if on_click is not None:
                 button.clicked.connect(on_click)
-                button.setToolTip("Set a to this point")
+            button.setToolTip((tip + "\n" if tip else "") + ("Click to set a here" if on_click else ""))
             self._found_rows.addWidget(button)
         self._found_group.setVisible(bool(items))
+
+    def set_clear_found_handler(self, handler: Callable[[], None]) -> None:
+        self._on_clear_found = handler
 
     def found_count(self) -> int:
         return self._found_rows.count()
@@ -509,7 +521,13 @@ class FactsPanel(QWidget):
             free = list(self.session.map.free_critical_points(self.session.param))
         except Exception:   # a degenerate map: the tables below still say what there is
             free = []
-        self._free_summary.setText(", ".join(format_short(p, 4) for p in free) or "none")
+        listed = ", ".join(format_short(p, 4) for p in free)
+        # Up to two read well in the summary; more (McMullen has four) as a
+        # count, the points in the tooltip and in the tables below.
+        self._free_summary.setText(listed if len(free) <= 2 else f"{len(free)} points")
+        self._free_summary.setToolTip(listed)
+        if not free:
+            self._free_summary.setText("none")
         cycles = list(facts.attracting_cycles)
         self._cycles_summary.setText(", ".join(
             ("∞" if cyc.period == 1 and any(_is_inf(p) for p in cyc.points)

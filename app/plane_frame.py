@@ -19,7 +19,7 @@ control offers and wires every Layers row to its View-menu action.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from app import theme
@@ -83,10 +83,9 @@ class PlaneFrame(QWidget):
         row.setSpacing(8)
         self.tool_slot = QHBoxLayout()   # left: per-plane tools (the parameter plane's Find row)
         self.tool_slot.setSpacing(8)
-        row.addLayout(self.tool_slot)
-        row.addStretch(1)
+        row.addLayout(self.tool_slot, 1)
         self.layers_button = LayersButton(self.tool_row)
-        row.addWidget(self.layers_button)
+        row.addWidget(self.layers_button, 0, Qt.AlignmentFlag.AlignTop)
         self._tool_row_layout = row
         self._footer_layout.addWidget(self.tool_row)
         self._footer_layout.addStretch(1)   # equalized taller than its row: tools stay on top
@@ -94,6 +93,10 @@ class PlaneFrame(QWidget):
 
         self.strip: QWidget | None = None
         self._plane = ""
+        # The footer's content can change height without the frame resizing
+        # (the strip gains a control and wraps; the Find row appears): tell
+        # the window so both footers are equalized again.
+        self.footer.installEventFilter(self)
 
     # ---- layers -------------------------------------------------------------------------
     def add_layer(self, key: str, action, label: str, gate: str, swatch=None,
@@ -130,6 +133,24 @@ class PlaneFrame(QWidget):
             self.tool_row.show()
         self.footer.updateGeometry()
 
+    # ---- tools (the parameter plane's Find row) --------------------------------------
+    def set_tools(self, widget: QWidget | None) -> None:
+        """Put `widget` (or nothing) in the plain row's left slot."""
+        current = getattr(self, "_tools", None)
+        if current is widget:
+            return
+        if current is not None:
+            self.tool_slot.removeWidget(current)
+        self._tools = widget
+        if widget is not None:
+            widget.setParent(self.tool_row)
+            self.tool_slot.addWidget(widget)
+            widget.show()
+        self.footer.updateGeometry()
+
+    def tools(self) -> QWidget | None:
+        return getattr(self, "_tools", None)
+
     # ---- plane ----------------------------------------------------------------------
     def set_plane(self, plane: str) -> None:
         """'parameter' or 'dynamical': the caps title, its accent, and which layers list."""
@@ -160,6 +181,11 @@ class PlaneFrame(QWidget):
         if layout.hasHeightForWidth():
             return layout.heightForWidth(width)
         return layout.sizeHint().height()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.footer and event.type() == QEvent.Type.LayoutRequest:
+            self.resized.emit()
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

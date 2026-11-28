@@ -416,13 +416,30 @@ CriticalOrbitOutcome track(const RationalMap& map, Cplx a, Cplx c, int budget) {
 int choose_critical_index(const RationalMap& map, Cplx a, int budget) {
     std::vector<Cplx> labels;
     try { labels = map.critical_point_labels(a); } catch (...) { return 0; }
+    // Rank: an escaping orbit by how long it takes (slower is better); every
+    // non-escaping orbit beats every escaping one. Non-escaping orbits all
+    // tie on "slowest to escape", so among them: still undetermined first
+    // (slowest to settle at all), then the one CLOSEST (chordally) to its own
+    // attracting cycle -- near a centre, the critical point on the cycle.
+    // (Without this tie-break, McMullen z^2 + a/z^2 near a period-2 centre
+    // picked a critical point whose own centre is the conjugate one, and
+    // Newton left the component the user was in.)
     int best = 0;
-    long best_score = -1;
+    std::pair<int, double> best_rank{-1, 0.0};
     for (std::size_t i = 0; i < labels.size(); ++i) {
         if (!finite(labels[i])) continue;
         const CriticalOrbitOutcome o = track(map, a, labels[i], budget);
-        const long score = o.kind == CriticalOrbitOutcome::Kind::Infinity ? o.steps : budget + 1L;
-        if (score > best_score) { best_score = score; best = static_cast<int>(i); }
+        std::pair<int, double> rank;
+        if (o.kind == CriticalOrbitOutcome::Kind::Infinity) {
+            rank = {0, static_cast<double>(o.steps)};
+        } else if (o.kind == CriticalOrbitOutcome::Kind::Cycle) {
+            double d = kInf;
+            for (Cplx z : o.cycle) d = std::min(d, chordal(labels[i], z));
+            rank = {1, -d};
+        } else {
+            rank = {2, 0.0};
+        }
+        if (rank > best_rank) { best_rank = rank; best = static_cast<int>(i); }
     }
     return best;
 }

@@ -174,6 +174,19 @@ def main() -> None:
     check(r.converged and abs(r.z ** 4 - r.a) < 1e-12 and abs(f(f(r.z)) - r.z) < 1e-12
           and r.critical_index == idx,
           f"a period-2 centre on a FREE critical point (c^4 = a), a = {r.a:.6f}")
+    check(abs(r.a - a0) < 0.05 and r.a.imag < 0,
+          "...the centre of the component a0 is in, not its conjugate (the critical point "
+          "chosen is the one on the cycle, not merely a non-escaping one)")
+    bond = cdx.find_bifurcation(mc, r.a, 2, 1, 2, idx)
+    bd = cdx.component_boundary(mc, r.a, 2, idx, 128)
+
+    def winding(points, p):
+        return round(sum(cmath.phase((points[(i + 1) % len(points)] - p) / (points[i] - p))
+                         for i in range(len(points))) / (2 * math.pi))
+    check(bond.converged and len(bd) > 100 and winding(bd, r.a) == 1
+          and min(abs(b - bond.a) for b in bd) < 0.02,
+          "its 1/2 bond point lies on the boundary of THAT component (|lambda| = 1 winds once "
+          "around the centre)")
 
     # ---- cancellation ------------------------------------------------------------------------
     print("\ncancellation:")

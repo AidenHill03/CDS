@@ -28,17 +28,23 @@ from app import theme
 TOAST_MS = 3000
 FADE_MS = 250
 MARGIN = 14   # px above the bottom of the host's central area
+TOP_OFFSET = 72   # px below the central area's top: past the planes' title and mode row
 
 
 class Toast(QFrame):
     dismissed = Signal(str)   # the key of a sticky message the user closed
 
-    def __init__(self, host: QWidget, bottom_anchor: QWidget | None = None):
-        """`host` is the window it floats over; `bottom_anchor` (optional) a
-        child widget whose top edge the toast sits above (the bottom dock)."""
+    def __init__(self, host: QWidget, bottom_anchor: QWidget | None = None,
+                 top_anchor: QWidget | None = None):
+        """`host` is the window it floats over. With `top_anchor` (the
+        central area) the toast sits just inside that widget's top edge --
+        clear of the orbit strip and Find row, where the user is looking
+        while a finder runs; otherwise above `bottom_anchor` (or the status
+        bar)."""
         super().__init__(host)
         self._host = host
         self._anchor = bottom_anchor
+        self._top_anchor = top_anchor
         self.setProperty("role", "toast")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
@@ -143,6 +149,10 @@ class Toast(QFrame):
         width = min(560, max(240, host.width() - 2 * MARGIN))
         self.setFixedWidth(width)
         self.adjustSize()
+        if self._top_anchor is not None and self._top_anchor.isVisible():
+            top = self._top_anchor.mapTo(host, self._top_anchor.rect().topLeft()).y()
+            self.move((host.width() - width) // 2, top + TOP_OFFSET)
+            return
         bottom = host.height()
         if self._anchor is not None and self._anchor.isVisible():
             bottom = self._anchor.mapTo(host, self._anchor.rect().topLeft()).y()

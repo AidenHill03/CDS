@@ -170,6 +170,18 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  "and a readout of n, zₙ and the orbit's fate; typing a value into z₀ seeds "
                  "an orbit too. The chips on the image show z₀, n and the fate.", DYNAMICAL),
 
+    ControlEntry("note.preimages", ORBITS,
+                 "Pre-images (in the orbit strip) marks the pre-images of z₀, depth 1-6 (the "
+                 "arrow sets it; at most 4096 points): rings at depth 1, fading dots deeper. "
+                 "Right-click a critical, fixed or cycle point for its own pre-images.",
+                 DYNAMICAL),
+    ControlEntry("note.find_row", PLOT,
+                 "Find (under the parameter plane), from the current a: Centre (Newton in a; "
+                 "the period detected here), Bifurcation (a bond point p/q, the root, every "
+                 "bond point to q ≤ 6, the component boundary), Misiurewicz (type k, p). Found "
+                 "points are listed in Facts; click one, or its label on the plane, to go there.",
+                 PARAMETER),
+
     # Panels (one or two lines per tab)
     ControlEntry("note.view_tab", PANELS,
                  "Each plane has its mode buttons in its header and a Layers ▾ menu under it "

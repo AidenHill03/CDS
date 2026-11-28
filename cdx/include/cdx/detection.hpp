@@ -91,7 +91,9 @@ struct FinderResult {
 };
 
 // The free critical point (label index) whose orbit at `a` is slowest to
-// escape -- the default when the user has selected none.
+// escape -- the default when the user has selected none. Orbits that never
+// escape tie; among those, the one closest to its own attracting cycle
+// wins (near a centre: the critical point on the cycle).
 int choose_critical_index(const RationalMap& map, Cplx a, int budget = 500);
 
 // The minimal period of the attracting cycle the critical orbit #index lands

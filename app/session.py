@@ -25,6 +25,7 @@ import json
 import numpy as np
 
 import cdx
+from app.detection import FoundStore, PreimageState
 from app.render_cache import RenderCache, make_key
 from app.settings import Settings
 from app.version import VERSION
@@ -432,6 +433,12 @@ class Session:
         # out under the byte budget rather than needing an explicit flush
         # (see app.render_cache's own docstring).
         self.cache: RenderCache = RenderCache(self._settings.cache_budget_bytes)
+        # Part 2 (detection): points found in the parameter plane, per family,
+        # kept until "Clear found" and saved with the session; the pre-images
+        # on show; the traced component boundary (family, points) or None.
+        self.found = FoundStore()
+        self.preimages: PreimageState | None = None
+        self.component_boundary: tuple[str, list[complex]] | None = None
 
     @property
     def settings(self) -> Settings:
@@ -804,6 +811,9 @@ class Session:
                 "n": orbit[2],
             },
             "preview": preview_png_base64,
+            # Part 2: an optional key, so an older reader simply ignores it
+            # and an older file (none) restores with nothing found.
+            "found": self.found.to_dict(),
         }
 
     def restore_from_snapshot(self, data: dict) -> tuple[list[tuple[cdx.Viewport, str]], int, bool,
@@ -881,6 +891,7 @@ class Session:
             preview = data.get("preview")
             if preview is not None and not isinstance(preview, str):
                 raise ValueError("preview must be a string (base64 PNG) or absent/null")
+            found = FoundStore.from_dict(data.get("found") or {})
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"malformed experiment snapshot: {exc}") from exc
 
@@ -891,6 +902,9 @@ class Session:
         self.map = rational_map
         self.param = param
         self.render_settings = render_settings
+        self.found = found
+        self.preimages = None
+        self.component_boundary = None
         return panes, focused_index, coupled, orbit, preview
 
     def save_snapshot(self, path: str, panes: list[tuple[cdx.Viewport, str]], focused_index: int,

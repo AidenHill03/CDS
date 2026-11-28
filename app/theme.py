@@ -50,6 +50,7 @@ class Tokens:
     mark_outline: str    # outline around every marker
     mark_orbit: str      # the seeded orbit and its seed
     mark_param: str      # the parameter marker and its crosshair
+    mark_preimage: str   # pre-images (dynamical plane) and the Pre-images button
     fixed_attracting: str
     fixed_repelling: str
     fixed_neutral: str
@@ -80,6 +81,7 @@ DARK = Tokens(
     mark_outline="#000000",
     mark_orbit="#FFBE5A",
     mark_param="#FFBE5A",
+    mark_preimage="#C59BFF",
     fixed_attracting="#3CC83C",
     fixed_repelling="#DC3C3C",
     fixed_neutral="#E6C828",
@@ -464,6 +466,17 @@ QFrame[role="orbitStrip"] QLineEdit, QFrame[role="orbitStrip"] QAbstractSpinBox 
     background: {c('bg')}; font-size: {FONT_SIZE_SMALL}px;
 }}
 QFrame[role="orbitStrip"] QToolButton[role="ghost"] {{ min-height: 28px; font-size: {FONT_SIZE_SMALL}px; }}
+QFrame[role="orbitStrip"] QToolButton[role="preimages"], QToolButton[role="preimages"] {{
+    background: transparent; color: {c('mark_preimage')};
+    border: 1px solid {_css(mix(t.mark_preimage, t.surface, 0.7), t)};
+    padding: 0 10px; min-height: 28px; font-size: {FONT_SIZE_SMALL}px;
+}}
+QToolButton[role="preimages"]:checked {{ background: {_css(mix(t.mark_preimage, t.surface, 0.85), t)}; }}
+QToolButton[role="preimages"]::menu-button {{ width: 16px; border: none; }}
+QPushButton[role="find"], QToolButton[role="find"] {{
+    padding: 0 11px; min-height: 28px; font-size: {FONT_SIZE_SMALL}px;
+}}
+QToolButton[role="find"]::menu-button {{ width: 16px; border: none; }}
 QLabel[role="readout"] {{ color: {c('text_soft')}; font-size: {FONT_SIZE_SMALL}px; }}
 QLabel[role="capsLabel"] {{
     color: {c('muted')}; font-size: {FONT_SIZE_CAPTION}px; letter-spacing: 1px;

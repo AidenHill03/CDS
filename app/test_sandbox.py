@@ -1303,7 +1303,8 @@ def main() -> None:
     check(view_action_texts == ["Reset View", "Zoom In", "Zoom Out", "Coupled View",
                                 "Critical Points", "Trace Orbits", "Seeded Orbit",
                                 "Fixed Points", "Attracting Cycles", "Trace Cycle Paths",
-                                "Parameter Marker", "Crosshair",
+                                "Pre-images", "Parameter Marker", "Crosshair", "Centres",
+                                "Bifurcation points", "Misiurewicz points", "Component boundary",
                                 "Connect Orbit Points", "Legend", "Sidebar", "Equations && Settings",
                                 "Reset Layout", "Go to Tab"],
           "the View menu has the toolbar's own view controls PLUS every registry layer's own "
@@ -3244,15 +3245,19 @@ def main() -> None:
 
     print("\nplanes: one Layers ▾ menu per plane mirrors the View menu:")
     check(left.visible_layer_keys() == [sandbox_module.PARAM_MARKER_TOGGLE_KEY,
-                                        sandbox_module.CROSSHAIR_TOGGLE_KEY],
-          "parameter pane Layers: Marker, Crosshair")
+                                        sandbox_module.CROSSHAIR_TOGGLE_KEY,
+                                        *sandbox_module.FOUND_LAYER_KEYS,
+                                        sandbox_module.COMPONENT_BOUNDARY_LAYER_KEY],
+          "parameter pane Layers: Marker, Crosshair, Centres, Bifurcation points, Misiurewicz "
+          "points, Component boundary")
     check(right.visible_layer_keys() == [CRITICAL_POINTS_LAYER_KEY, sandbox_module.CRITICAL_TRACE_KEY,
                                          sandbox_module.ORBIT_TOGGLE_KEY,
                                          sandbox_module.ORBIT_CONNECT_LINES_KEY,
                                          sandbox_module.FIXED_POINTS_LAYER_KEY,
-                                         ATTRACTING_CYCLES_LAYER_KEY, CYCLE_TRACE_KEY],
+                                         ATTRACTING_CYCLES_LAYER_KEY, CYCLE_TRACE_KEY,
+                                         sandbox_module.PREIMAGES_LAYER_KEY],
           "dynamical pane Layers: Critical points (+trace), Orbit (+connect points), Fixed "
-          "points, Cycles (+trace)")
+          "points, Cycles (+trace), Pre-images")
     check(set(right.layers_button._rows) == {t.key for t in sandbox_module.overlay_toggles()}
           | {sandbox_module.ORBIT_CONNECT_LINES_KEY},
           "every pane's Layers rows are built from the one overlay_toggles() list")
@@ -3486,6 +3491,12 @@ def main() -> None:
           "an arrow nudge on the plane updates the field too")
 
     print("\ndock: Rendering/Coloring apply live, one debounced re-render:")
+    # The clicks/nudge above leave debounced renders pending; one firing
+    # inside the wait below would be counted as a settings re-render (this
+    # check was flaky for exactly that reason). Settle them first.
+    for timer in window._debounce_timers.values():
+        timer.stop()
+    QTest.qWait(50)
     started: list = []
     real_start = window._start_render
     window._start_render = lambda pane: (started.append(pane), real_start(pane))[1]
@@ -3547,6 +3558,132 @@ def main() -> None:
     window.image_view2.step_orbit(3)
     check(strip.readout_text().startswith("n = 3 · z₃ = "),
           "the strip's readout line: n = 3 · z₃ = …")
+
+    # ---- Part 2: detection --------------------------------------------------------------
+    print("\ndetection: Find row, found points, pre-images:")
+    window.library_panel._select_by_name("mandelbrot")
+    window.library_panel._load_selected()
+    window.coupled_view_action.setChecked(True)
+    window.mode_combo.setCurrentText("parameter")
+    window.mode_combo2.setCurrentText("julia")
+    QApplication.processEvents()
+    family = window._family_key()
+    window.session.found.clear(family)
+    window._refresh_found()
+    check(window.plane_frame.tools() is window.find_row and window.plane_frame2.tools() is None
+          and [b.text() for b in (window.find_centre_button, window.find_bifurcation_button,
+                                  window.find_misiurewicz_button, window.show_found_button)]
+          == ["Centre", "Bifurcation ▾", "Misiurewicz ▾", "Show found"],
+          "the Find row (Centre, Bifurcation, Misiurewicz, Show found) sits under the parameter plane")
+    check({sandbox_module.FOUND_CENTRES_LAYER_KEY, sandbox_module.FOUND_BIFURCATIONS_LAYER_KEY,
+           sandbox_module.FOUND_MISIUREWICZ_LAYER_KEY, sandbox_module.COMPONENT_BOUNDARY_LAYER_KEY}
+          <= set(window.plane_frame.visible_layer_keys())
+          and sandbox_module.PREIMAGES_LAYER_KEY in window.plane_frame2.visible_layer_keys(),
+          "each kind of found point, the boundary and the pre-images are their own Layers entries")
+    check(window.facts_panel._found_group.isHidden(), "nothing found yet: the Found section is hidden")
+
+    window._apply_param_change(complex(-0.1, 0.7))
+    window.find_centre()
+    check(window.wait_for_finder(), "Find › Centre runs off the UI thread and reports back")
+    pts = window.session.found.points(family)
+    check(len(pts) == 1 and pts[0].kind == "centre" and pts[0].period == 3
+          and close(pts[0].a, complex(-0.12256116687665, 0.74486176661974), 1e-12)
+          and "Newton, residual" in pts[0].certainty,
+          "Centre from a = -0.1 + 0.7i: the period-3 centre (period detected at a), with its certainty")
+    check(window.facts_panel.found_count() == 1 and not window.facts_panel._found_group.isHidden()
+          and "Centre, period 3" in window.toast.text(),
+          "...listed under 'Found in the parameter plane' and announced")
+    window.find_centre()
+    window.wait_for_finder()
+    check(len(window.session.found.points(family)) == 1 and "already found" in window.toast.text(),
+          "finding the same centre again adds nothing (chordal < 1e-10) and says so")
+
+    window._apply_param_change(complex(0.1, 0.05))
+    window.find_bifurcation(1, 2)
+    window.wait_for_finder()
+    kinds = {(p.kind, round(p.a.real, 9), round(p.a.imag, 9)) for p in window.session.found.points(family)}
+    check(("bifurcation", -0.75, 0.0) in kinds and ("centre", 0.0, 0.0) in kinds,
+          "Bifurcation 1/2 from inside the main cardioid: a = -0.75 (and the cardioid's centre 0)")
+    window._apply_param_change(complex(-1.95, 0))
+    window.misiurewicz_k.setValue(2)
+    window.misiurewicz_p.setValue(1)
+    window.find_misiurewicz()
+    window.wait_for_finder()
+    mis = [p for p in window.session.found.points(family) if p.kind == "misiurewicz"]
+    check(len(mis) == 1 and close(mis[0].a, -2, 1e-12) and (mis[0].preperiod, mis[0].period) == (2, 1),
+          "Misiurewicz (2, 1) from -1.95: a = -2")
+
+    window._apply_param_change(complex(1.0, 0))
+    window.ask_period = lambda: None
+    job_before = window._finder_job_id
+    window.find_centre()
+    check(window._finder_job_id == job_before,
+          "no period detected at a (the orbit escapes) and the period dialog cancelled: nothing runs")
+    asked = []
+    window.ask_period = lambda: (asked.append(1), 2)[1]
+    window._apply_param_change(complex(-1.1, 0.1))
+    window.find_centre()
+    window.wait_for_finder()
+    check(asked == [] and any(p.kind == "centre" and p.period == 2 and close(p.a, -1, 1e-12)
+                              for p in window.session.found.points(family)),
+          "inside the period-2 disc the period is detected (no question asked): centre -1")
+
+    window.image_view.refresh_layers()
+    window.image_view.repaint()
+    QApplication.processEvents()
+    hits = list(window.image_view._label_hits)
+    check(len(hits) >= 3, f"found points are drawn with clickable labels on the parameter plane ({len(hits)})")
+    target_rect, target_a = next(h for h in hits if close(h[1], -0.75, 1e-9))
+    check(window.image_view.label_at(target_rect.center()) == target_a, "a label's rect is its click target")
+    window.image_view.label_clicked.emit(target_a)
+    check(close(window.session.param, -0.75, 1e-12), "clicking a found point's label sets a there")
+    row = window.facts_panel._found_rows.itemAt(0).widget()
+    row.click()
+    check(close(window.session.param, complex(-0.12256116687665, 0.74486176661974), 1e-12),
+          "clicking a row of the Found section sets a there too")
+
+    window.show_found_button.setChecked(False)
+    check(not any(window.overlay_actions[k].isChecked() for k in sandbox_module.FOUND_LAYER_KEYS),
+          "Show found off hides every kind of found point")
+    window.show_found_button.setChecked(True)
+    check(all(window.overlay_actions[k].isChecked() for k in sandbox_module.FOUND_LAYER_KEYS),
+          "...and on shows them again")
+
+    snap = window.session.snapshot_to_dict([(p.viewport, p.render_mode) for p in window.panes], 0, True)
+    restored = Session()
+    restored.restore_from_snapshot(json.loads(json.dumps(snap)))
+    check([p.to_dict() for p in restored.found.points(family)]
+          == [p.to_dict() for p in window.session.found.points(family)],
+          "found points are saved with the session (experiment snapshot round-trip)")
+
+    window.set_preimage_depth(2)
+    check(window.preimages_button.text() == "Pre-images · depth 2"
+          and window.orbit_panel.isAncestorOf(window.preimages_button),
+          "the orbit strip has Pre-images · depth 2")
+    window.overlay_actions[sandbox_module.PREIMAGES_LAYER_KEY].setChecked(False)
+    window.image_view2.seed_orbit(complex(0.3, 0.2))
+    window.z0_field.set_value(complex(0.3, 0.2))
+    window.show_preimages(window.z0_field.value, "z₀")
+    window.wait_for_finder()
+    pre = window.image_view2._layer_points.get(sandbox_module.PREIMAGES_LAYER_KEY, [])
+    check(len(pre) == 6 and sum(1 for e in pre if e[2] == "ring") == 2
+          and window.overlay_actions[sandbox_module.PREIMAGES_LAYER_KEY].isChecked()
+          and "6 points" in window.toast.text(),
+          "Pre-images of z₀ at depth 2: 2 rings + 4 dots, the layer turned on, the count announced")
+    window.set_preimage_depth(6)
+    check(window.preimages_button.text() == "Pre-images · depth 6", "the arrow menu sets the depth (1-6)")
+    window.critical_points_action.setChecked(True)
+    window.image_view2.refresh_layers()
+    crit_px = window.image_view2._complex_to_display_pixel(0j)
+    check(window.image_view2.marked_point_at(crit_px + QPointF(3, 2)) == 0j,
+          "a right-click near a marked critical point targets it ('Pre-images of this point')")
+    window.clear_preimages()
+    check(window.image_view2._layer_points.get(sandbox_module.PREIMAGES_LAYER_KEY) == [],
+          "Clear pre-images removes them")
+
+    window.clear_found()
+    check(window.session.found.points(family) == [] and window.facts_panel._found_group.isHidden(),
+          "Clear found forgets this family's points and hides the section")
 
     # ---- UI redesign, Step 7: undo history of a; layout persistence ----------------------
     print("\nundo history of a (Cmd/Ctrl+Z in a plane):")
