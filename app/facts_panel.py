@@ -271,41 +271,90 @@ class FactsPanel(QWidget):
 
     # ---- construction ------------------------------------------------------------------
     def _build_ui(self) -> None:
+        """Artboard D: a short summary at the top (AT THIS A: degree, free
+        critical points, attractors), then "Found in the parameter plane"
+        (hidden until something has been found), then the full tables behind
+        an "All tables…" disclosure, collapsed by default."""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(14)
 
-        # Compact summary on top: degree, critical points, attracting cycles.
+        summary_box = QVBoxLayout()
+        summary_box.setSpacing(6)
+        heading = QLabel("AT THIS A")
+        heading.setProperty("role", "capsLabel")
+        summary_box.addWidget(heading)
         summary = QFormLayout()
         summary.setHorizontalSpacing(12)
         summary.setVerticalSpacing(6)
+        summary.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self._degree_label = QLabel()
-        self._critical_summary = QLabel()
+        self._free_summary = QLabel()
         self._cycles_summary = QLabel()
-        for label in (self._degree_label, self._critical_summary, self._cycles_summary):
+        for label in (self._degree_label, self._free_summary, self._cycles_summary):
             label.setProperty("mono", True)
             label.setWordWrap(True)
+            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         for caption, value in (("Degree", self._degree_label),
-                               ("Critical points", self._critical_summary),
-                               ("Attracting cycles", self._cycles_summary)):
+                               ("Free critical points", self._free_summary),
+                               ("Attractors", self._cycles_summary)):
             name = QLabel(caption)
             name.setProperty("role", "muted")
             summary.addRow(name, value)
-        layout.addLayout(summary)
+        summary_box.addLayout(summary)
+        layout.addLayout(summary_box)
+
+        # ---- found in the parameter plane (filled by the finders) ------------------------
+        self._found_group = QWidget()
+        self._found_group.setProperty("role", "factsSection")
+        self._found_group.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        found = QVBoxLayout(self._found_group)
+        found.setContentsMargins(0, 12, 0, 0)
+        found.setSpacing(6)
+        found_heading = QLabel("FOUND IN THE PARAMETER PLANE")
+        found_heading.setProperty("role", "capsLabel")
+        found.addWidget(found_heading)
+        self._found_rows = QVBoxLayout()
+        self._found_rows.setSpacing(4)
+        found.addLayout(self._found_rows)
+        self._found_group.hide()
+        layout.addWidget(self._found_group)
+
+        # ---- the full tables, behind a disclosure ------------------------------------
+        self.tables_toggle = QToolButton()
+        self.tables_toggle.setProperty("role", "disclosure")
+        self.tables_toggle.setText("All tables (critical, fixed, cycles, poles)…")
+        self.tables_toggle.setCheckable(True)
+        self.tables_toggle.setChecked(False)
+        self.tables_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.tables_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.tables_toggle.setAccessibleName("All tables: show or hide")
+        layout.addWidget(self.tables_toggle)
+        self.tables = QWidget()
+        tables = QVBoxLayout(self.tables)
+        tables.setContentsMargins(0, 0, 0, 0)
+        tables.setSpacing(10)
+
+        self._critical_summary = QLabel()
+        self._critical_summary.setProperty("mono", True)
+        self._critical_summary.setWordWrap(True)
+        self._critical_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._critical_summary.setToolTip("Every critical point on the sphere, with multiplicity")
+        tables.addWidget(self._critical_summary)
 
         self._rh_label = QLabel()
         self._rh_label.setWordWrap(True)
         self._rh_label.setProperty("role", "caption")
-        layout.addWidget(self._rh_label)
+        tables.addWidget(self._rh_label)
 
-        self._critical_table = self._add_table_group(layout, "Critical Points", CRITICAL_COLUMNS,
+        self._critical_table = self._add_table_group(tables, "Critical Points", CRITICAL_COLUMNS,
                                                      SEED_ROW_HINT)
-        self._fixed_table = self._add_table_group(layout, "Fixed Points", FIXED_COLUMNS,
+        self._fixed_table = self._add_table_group(tables, "Fixed Points", FIXED_COLUMNS,
                                                   SEED_ROW_HINT)
-        self._cycle_table = self._add_table_group(layout, "Attracting Cycles", CYCLE_COLUMNS,
+        self._cycle_table = self._add_table_group(tables, "Attracting Cycles", CYCLE_COLUMNS,
                                                   CENTER_ROW_HINT)
-        self._pole_table = self._add_table_group(layout, "Poles", POLE_COLUMNS, CENTER_ROW_HINT)
+        self._pole_table = self._add_table_group(tables, "Poles", POLE_COLUMNS, CENTER_ROW_HINT)
 
         row = QHBoxLayout()
         refresh_btn = QPushButton("Refresh")
@@ -313,9 +362,59 @@ class FactsPanel(QWidget):
         refresh_btn.clicked.connect(lambda: self.refresh(force=True))
         row.addWidget(refresh_btn)
         row.addStretch(1)
-        layout.addLayout(row)
+        tables.addLayout(row)
+        self.tables.hide()
+        layout.addWidget(self.tables)
+        self.tables_toggle.toggled.connect(self.set_tables_expanded)
 
         layout.addStretch(1)
+
+    def set_tables_expanded(self, expanded: bool) -> None:
+        if self.tables_toggle.isChecked() != expanded:
+            self.tables_toggle.setChecked(expanded)   # re-enters through toggled
+            return
+        self.tables.setVisible(expanded)
+        self.tables_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        if expanded:
+            for table in (self._critical_table, self._fixed_table, self._cycle_table,
+                          self._pole_table):
+                self._fit_table_height(table)
+
+    def tables_expanded(self) -> bool:
+        return self.tables_toggle.isChecked()
+
+    # ---- found in the parameter plane -----------------------------------------------
+    def set_found(self, items: list[tuple[str, str, str, Callable[[], None] | None]]) -> None:
+        """Rows of (label, value, color token, on_click) -- e.g. ("Centre, period 3",
+        "−0.1226 + 0.7449i", "amber", <set a there>). Empty hides the section."""
+        while self._found_rows.count():
+            w = self._found_rows.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        for label, value, color, on_click in items:
+            button = QPushButton(self._found_group)
+            button.setProperty("role", "foundRow")
+            button.setFlat(True)
+            line = QHBoxLayout(button)
+            line.setContentsMargins(0, 2, 0, 2)
+            name = QLabel(label, button)
+            name.setStyleSheet(f"color: {theme.color(color).name()};" if color else "")
+            num = QLabel(value, button)
+            num.setProperty("mono", True)
+            for w in (name, num):
+                w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            line.addWidget(name)
+            line.addStretch(1)
+            line.addWidget(num)
+            button.setAccessibleName(f"{label}: {value}")
+            if on_click is not None:
+                button.clicked.connect(on_click)
+                button.setToolTip("Set a to this point")
+            self._found_rows.addWidget(button)
+        self._found_group.setVisible(bool(items))
+
+    def found_count(self) -> int:
+        return self._found_rows.count()
 
     def _add_table_group(self, layout: QVBoxLayout, title: str,
                          columns: tuple[str, ...], row_hint: str) -> QTableWidget:
@@ -404,12 +503,17 @@ class FactsPanel(QWidget):
         self._degree_label.setText(str(facts.degree))
         self._degree_label.setAccessibleName(f"Degree: {facts.degree}")
         groups = _critical_points_with_multiplicity(self.session.map, self.session.param)
-        self._critical_summary.setText(", ".join(
-            format_short(p, 4) + (f" (×{m})" if m > 1 else "") for p, m in groups) or "none")
+        self._critical_summary.setText("All critical points: " + (", ".join(
+            format_short(p, 4) + (f" (×{m})" if m > 1 else "") for p, m in groups) or "none"))
+        try:
+            free = list(self.session.map.free_critical_points(self.session.param))
+        except Exception:   # a degenerate map: the tables below still say what there is
+            free = []
+        self._free_summary.setText(", ".join(format_short(p, 4) for p in free) or "none")
         cycles = list(facts.attracting_cycles)
         self._cycles_summary.setText(", ".join(
-            ("∞ (fixed)" if cyc.period == 1 and any(_is_inf(p) for p in cyc.points)
-             else "fixed" if cyc.period == 1 else f"period {cyc.period}") for cyc in cycles)
+            ("∞" if cyc.period == 1 and any(_is_inf(p) for p in cyc.points)
+             else "fixed point" if cyc.period == 1 else f"{cyc.period}-cycle") for cyc in cycles)
             or "none found")
 
         expected = 2 * facts.degree - 2

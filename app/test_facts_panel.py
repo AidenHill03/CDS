@@ -286,6 +286,35 @@ def main() -> None:
     check(fates[0j].startswith("→ fixed point") and fates[inf_key].startswith("→ ∞"),
           "critical orbit fates for z^2: 0 stays at 0, infinity at infinity (chordal, sphere-first)")
 
+    # ---- artboard D: summary on top, found points, tables behind a disclosure -------------
+    print("\nsummary, found section and the All tables disclosure:")
+    mandel = Session()
+    mandel.map = cdx.RationalMap.mandelbrot()
+    mandel.param = complex(-0.12256116687665, 0.74486176661974)
+    panel3 = FactsPanel(mandel, lambda p: None, lambda p: None)
+    check(panel3._degree_label.text() == "2" and panel3._free_summary.text() == "0"
+          and panel3._cycles_summary.text() in ("3-cycle, ∞", "∞, 3-cycle"),
+          f"Mandelbrot at the period-3 centre: degree 2, free critical point 0, attractors "
+          f"∞ and a 3-cycle ({panel3._free_summary.text()!r}, {panel3._cycles_summary.text()!r})")
+    check(not panel3.tables_expanded() and panel3.tables.isHidden(),
+          "the full tables start collapsed behind 'All tables…'")
+    panel3.tables_toggle.click()
+    check(panel3.tables_expanded() and not panel3.tables.isHidden()
+          and panel3.tables.isAncestorOf(panel3._critical_table),
+          "clicking All tables… shows the critical, fixed, cycle and pole tables")
+    panel3.tables_toggle.click()
+    check(panel3.tables.isHidden(), "...and hides them again")
+    check(panel3._found_group.isHidden() and panel3.found_count() == 0,
+          "'Found in the parameter plane' is hidden while nothing has been found")
+    clicked = []
+    panel3.set_found([("Centre, period 3", "−0.1226 + 0.7449i", "amber", lambda: clicked.append(1))])
+    check(not panel3._found_group.isHidden() and panel3.found_count() == 1,
+          "...and shows once something has been found")
+    panel3._found_rows.itemAt(0).widget().click()
+    check(clicked == [1], "clicking a found row runs its action (sets a there)")
+    panel3.set_found([])
+    check(panel3._found_group.isHidden(), "clearing the found list hides the section again")
+
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else 'SOME CHECKS FAILED'} "
           f"({failures} failure{'' if failures == 1 else 's'})")
     raise SystemExit(0 if failures == 0 else 1)

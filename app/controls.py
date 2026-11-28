@@ -7,7 +7,7 @@ uses for the View menu):
 
   * SandboxWindow's QActions take their shortcuts from it (key_sequences).
   * ImageView's key handler takes its key sets from it (plot_keys).
-  * The Info tab and the status-bar pane hints are generated from it
+  * The Info tab and the pane hints (a toast on entering a plane) are generated from it
     (info_html, binding_label).
 
 Where a handler cannot reasonably read from here (the mouse gestures, whose
@@ -81,7 +81,7 @@ Binding = Union[KeyBinding, MouseBinding, PlotKey, None]
 class ControlEntry:
     """One documented control. `binding` None makes it a plain note (Info
     tab prose with no input of its own). `hint`, if set, is the short text
-    the status-bar pane hint shows for it ("pan" -> "Drag: pan")."""
+    the pane hint shows for it ("pan" -> "Drag: pan")."""
     id: str
     section: str
     action: str
@@ -163,22 +163,24 @@ CONTROLS: tuple[ControlEntry, ...] = (
     ControlEntry("plot.space_step", ORBITS, "Step the orbit once", DYNAMICAL,
                  PlotKey((Qt.Key.Key_Space,)), hint="step orbit"),
     ControlEntry("plot.shift_space_run", ORBITS,
-                 "Run N steps (N is the number next to Run N on the Orbit tab)", DYNAMICAL,
+                 "Run N steps (N is the number next to Run N in the orbit strip)", DYNAMICAL,
                  PlotKey((Qt.Key.Key_Space,), modifiers=("shift",))),
     ControlEntry("note.orbit_strip", ORBITS,
-                 "The chips on the image show z₀, n and the orbit's fate; the Orbit tab "
-                 "(Equations & Settings) has Step, Run N and Clear, and typing a value into "
-                 "z₀ there seeds an orbit too.", DYNAMICAL),
+                 "The orbit strip under the dynamical plane has z₀, Step, Run N and Clear, "
+                 "and a readout of n, zₙ and the orbit's fate; typing a value into z₀ seeds "
+                 "an orbit too. The chips on the image show z₀, n and the fate.", DYNAMICAL),
 
     # Panels (one or two lines per tab)
     ControlEntry("note.view_tab", PANELS,
-                 "Each plane has its mode buttons in its header and overlay chips under it; "
-                 "Coupled | Single, Reset view and Export are in the top bar. Click a plane to "
-                 "make it the focused one.", "Planes"),
+                 "Each plane has its mode buttons in its header and a Layers ▾ menu under it "
+                 "(the same overlay switches as the View menu); Coupled | Single, Reset view "
+                 "and Export are in the top bar. Click a plane to make it the focused one.",
+                 "Planes"),
     ControlEntry("note.equation_tab", PANELS,
-                 "Type a formula and press Return; the 'on plane' radio picks the parameter "
-                 "the parameter plane sweeps; Add pole / Add zero; Undo / Redo (also in the "
-                 "Edit menu).", "Equation tab"),
+                 "The bottom line shows f(z) and a; Edit · Build, Rendering and Coloring "
+                 "open those tabs (click again to collapse). Type a formula and press Return; "
+                 "the 'on plane' radio picks the parameter the parameter plane sweeps; Add "
+                 "pole / Add zero; Undo / Redo (also in the Edit menu).", "Equation tab"),
     ControlEntry("note.settings_tabs", PANELS,
                  "Rendering and Coloring apply as you edit, after a short pause; an invalid "
                  "value shows its error under the field and is not applied.",
@@ -215,8 +217,9 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  "typing)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.Redo)),
     ControlEntry("app.go_to_tab", SHORTCUTS,
-                 "Go to a tab: Info, Library, Facts, then Equation, Rendering, Coloring, Orbit "
-                 "(then any module tabs, and the next workspace)", ANYWHERE,
+                 "Go to a tab: Facts, Library, Info (then any module tabs), Equation, "
+                 "Rendering, Coloring, then Orbit (the cursor goes to the orbit strip's z₀), "
+                 "and the next workspace", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+1", "Ctrl+9"), is_range=True)),
     ControlEntry("app.info", SHORTCUTS, "Open this Info tab", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.HelpContents, sequences=("F1",))),
@@ -389,7 +392,7 @@ def _key_binding_sequences(binding: KeyBinding) -> list[QKeySequence]:
 
 def hint_parts(contexts: Iterable[str], platform: str | None = None) -> list[str]:
     """'Label: hint' for every entry with a hint in one of `contexts`, in
-    registry order -- the building blocks of the status-bar pane hint."""
+    registry order -- the building blocks of the pane hint."""
     wanted = set(contexts)
     return [f"{binding_label(e.binding, platform)}: {e.hint}"
             for e in CONTROLS if e.hint and e.context in wanted]

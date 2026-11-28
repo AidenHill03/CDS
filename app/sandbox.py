@@ -60,6 +60,7 @@ from app.family_views import (parameter_view_for, rename_family_meta, save_param
                                set_thumbnail_key, thumbnail_key)
 from app.library_panel import (LibraryPanel, _placeholder_icon, default_dynamical_view,
                                default_view_for_mode)
+from app.mathdisplay import FormulaView
 from app.metadata_header import MetadataHeader, describe_parameter_role
 from app.orbit_panel import OrbitPanel
 from app.orbit_tracker import OrbitTracker
@@ -75,6 +76,7 @@ from app.settings_panel import (COLORING_GROUPS, RENDERING_GROUPS, SETTINGS_APPL
                                 SettingsPanel)
 from app.version import PRODUCT_NAME
 from app.plane_frame import PlaneFrame
+from app.toast import Toast
 from app.widgets import Segment, TabbedDock, TopBar
 
 # Per-notch scroll zoom factor (f > 1 zooms in). ~1.15 per the spec: a
@@ -102,10 +104,19 @@ KEY_PAN_FRACTION = 0.1
 PAN_KEY_REPEAT_DELAY_MS = 300
 PAN_KEY_REPEAT_MS = 60
 
-# How long the status bar's per-pane controls hint stays after the cursor
-# enters a pane (it also clears when the cursor leaves).
-PANE_HINT_MS = 6000
-STATUS_FLASH_MS = 4000
+# How long a pane's controls hint (a toast) stays after the cursor enters a
+# pane (it also clears when the cursor leaves). The same hint is not shown
+# again within PANE_HINT_REPEAT_S, so moving between planes stays quiet.
+PANE_HINT_MS = 4000
+PANE_HINT_REPEAT_S = 90.0
+# Transient messages ("Loaded newton3"): a toast that fades after ~3 s.
+STATUS_FLASH_MS = 3000
+# The toast keys of the messages that withdraw themselves.
+TOAST_PRECISION = "precision"
+TOAST_RENDER_ERROR = "render_error"
+TOAST_PANE_HINT = "pane_hint"
+# The Layers row for View > Connect Orbit Points (a secondary row under Orbit).
+ORBIT_CONNECT_LINES_KEY = "orbit_connect_lines"
 # Undo history of the parameter a (plane clicks, nudges, typed values).
 PARAM_HISTORY_LIMIT = 200
 # A held/repeated arrow nudge is ONE undo step, not one per tick.
@@ -192,14 +203,14 @@ class ModeSelector:
 MIN_WINDOW_SIZE = QSize(1100, 720)
 DEFAULT_WINDOW_SIZE = QSize(1389, 868)    # a 13" MacBook's usable screen, in logical px
 SIDEBAR_MIN_WIDTH = 260
-SIDEBAR_DEFAULT_WIDTH = 300
-SETTINGS_DOCK_DEFAULT_HEIGHT = 220
+SIDEBAR_DEFAULT_WIDTH = 270   # artboard D
+SETTINGS_DOCK_DEFAULT_HEIGHT = 220   # expanded; collapsed it is its ~48 px summary line
 # Below this window width the sidebar collapses to its tab strip (and
 # re-expands above it, unless the user collapsed it by hand).
 SIDEBAR_AUTO_COLLAPSE_WIDTH = 1250
 # Bumped whenever the dock/toolbar arrangement changes shape, so an old
 # saved state is ignored instead of restoring a layout that no longer exists.
-LAYOUT_STATE_VERSION = 1
+LAYOUT_STATE_VERSION = 2   # 2: artboard D (no Orbit tab; dock collapsed to its summary)
 
 
 def default_layout_settings() -> QSettings:
@@ -508,7 +519,7 @@ _OVERLAY_LAYERS_BY_KEY: dict[str, OverlayLayer] = {layer.key: layer for layer in
 # The registry layers above, plus three overlays that are drawn by
 # paint_overlays itself rather than from a points provider: the seeded orbit,
 # the parameter marker, and its crosshair. overlay_toggles() is the ONE list
-# both the overlay chips (under each plane) and the View menu are built from.
+# both the Layers ▾ popovers (under each plane) and the View menu are built from.
 ORBIT_TOGGLE_KEY = "seeded_orbit"
 PARAM_MARKER_TOGGLE_KEY = "param_marker"
 CROSSHAIR_TOGGLE_KEY = "crosshair"
@@ -1297,7 +1308,7 @@ def text_undo_target(widget: QWidget | None):
 
 
 def pane_hint(render_mode: str, coupled: bool, platform: str | None = None) -> str:
-    """The status-bar hint shown when the cursor enters a pane: the
+    """The hint (a toast) shown when the cursor enters a pane: the
     registry's hinted controls for that plane (app/controls.py), labelled
     for `platform` (default: the running one)."""
     if render_mode in PARAMETER_PLANE_MODES:
@@ -1806,7 +1817,7 @@ class ImageView(QWidget):
 
     def set_overlay(self, key: str, on: bool) -> None:
         """One entry point for every overlay switch (see overlay_toggles):
-        what the overlay chips and the View menu both call."""
+        what the Layers popovers and the View menu both call."""
         if key == ORBIT_TOGGLE_KEY:
             self._show_orbit = on
         elif key == PARAM_MARKER_TOGGLE_KEY:
@@ -2996,7 +3007,7 @@ class ExportImageDialog(QDialog):
             self._param_marker_checkbox.toggled.connect(self._update_preview)
             layout.addWidget(self._param_marker_checkbox)
 
-        # The painted legend is off on screen by default (the overlay chips
+        # The painted legend is off on screen by default (the Layers rows
         # carry the swatches now), but an exported image has no chips: offer it.
         self._legend_checkbox = QCheckBox("Legend", self)
         self._legend_checkbox.setChecked(self._pane.image_view._show_legend)
@@ -3090,8 +3101,9 @@ class SandboxWindow(QMainWindow):
         self._last_nudge_time: float | None = None
         self._sidebar_auto_collapsed = False
         self._was_narrow = False
-        self._status_base_message = ""
         self._status_cursor_text = ""
+        self.precision_warning = ""   # the current precision-floor warning ('' when none)
+        self.pane_hint = ""           # the controls hint of the pane under the cursor
 
         # Persisted settings (app/settings.py's config file, next to where a
         # saved family library also lives -- see app.settings.config_dir)
@@ -3260,12 +3272,27 @@ class SandboxWindow(QMainWindow):
             # act on the focused pane (see _set_focused_pane).
             view.pane_activated.connect(lambda p=pane: self._set_focused_pane(p))
 
-        self.orbit_panel = OrbitPanel(self.session, self.image_view, self)
+        # ---- the two complex fields that left the toolbar ---------------------------
+        # `a` sits on the Equation tab (it is the active parameter's value) and
+        # z0 in the orbit strip; each stays in sync with clicks in the planes
+        # (see _apply_param_change and _on_orbit_changed).
+        self.param_field = ComplexField("", self.session.param, self)
+        self.param_field.setAccessibleName("Value of the active parameter")
+        self.param_field.committed.connect(self._on_param_field_committed)
+        self.z0_field = ComplexField("", complex(0, 0), self)
+        self.z0_field.setAccessibleName("Orbit seed z0")
+        self.z0_field.committed.connect(self._on_z0_field_committed)
+
+        # The orbit strip: always visible under whichever plane is the
+        # dynamical one (_sync_orbit_panel moves it between the frames).
+        self.orbit_panel = OrbitPanel(self.session, self.image_view, self, z0_field=self.z0_field)
+        self.orbit_strip = self.orbit_panel   # the name artboard D uses
         self.metadata_header = MetadataHeader(self.session, self.pane, self)
 
         # Each pane is a PlaneFrame: caps title + segmented mode control,
-        # the framed image, and a row of overlay chips (added in
-        # _build_overlay_chips, once the View-menu actions they mirror exist).
+        # the framed image, and a footer with the plane's Layers ▾ button
+        # (rows added in _build_layers, once the View-menu actions they mirror
+        # exist) -- or, on the dynamical plane, the orbit strip.
         # mode_combo/mode_combo2 are compatibility shims over the segmented
         # controls (setCurrentText(mode) still switches that pane's mode).
         self.plane_frame = PlaneFrame(self.image_view, self)
@@ -3275,7 +3302,7 @@ class SandboxWindow(QMainWindow):
         for pane, frame in self._plane_frames.items():
             frame.mode_control.selected.connect(
                 lambda mode, p=pane: self._on_mode_changed(p, mode))
-            frame.resized.connect(self._equalize_chip_rows)
+            frame.resized.connect(self._equalize_footers)
         self.mode_combo = ModeSelector(self, self.pane)
         self.mode_combo2 = ModeSelector(self, self.pane2)
         self._mode_combos: dict[Pane, ModeSelector] = {
@@ -3315,18 +3342,7 @@ class SandboxWindow(QMainWindow):
         self.setCentralWidget(self.workspaces)
         self._extra_panels: list[QWidget] = []   # see add_panel
 
-        # ---- the two complex fields that left the toolbar ---------------------------
-        # `a` sits on the Equation tab (it is the active parameter's value) and
-        # z0 on the Orbit tab; each stays in sync with clicks in the planes
-        # (see _apply_param_change and _on_orbit_changed).
-        self.param_field = ComplexField("", self.session.param, self)
-        self.param_field.setAccessibleName("Value of the active parameter")
-        self.param_field.committed.connect(self._on_param_field_committed)
-        self.z0_field = ComplexField("", complex(0, 0), self)
-        self.z0_field.setAccessibleName("Orbit seed z0")
-        self.z0_field.committed.connect(self._on_z0_field_committed)
-
-        # ---- sidebar (right dock): Info | Library | Facts ----------------------------
+        # ---- sidebar (right dock): Facts | Library | Info ----------------------------
         self.sidebar = TabbedDock("Sidebar", "SidebarDock", "right", self)
         self.info_panel = InfoPanel(self)
         # Library thumbnails: parameter planes, rendered off the GUI thread
@@ -3343,11 +3359,12 @@ class SandboxWindow(QMainWindow):
                                           on_renamed=self._on_family_renamed)
         self.facts_panel = FactsPanel(self.session, self._on_center_view,
                                       self._on_seed_orbit_from_facts, self)
-        # Info scrolls itself (a QTextBrowser); the others get a scroll area.
-        self.sidebar.add_tab(self.info_panel, "Info", "Controls and this map", scroll=False)
+        # Facts first and open by default (artboard D). Info scrolls itself
+        # (a QTextBrowser); the others get a scroll area.
+        self.sidebar.add_tab(self.facts_panel, "Facts", "This map at this a: summary, found points, tables")
         self.sidebar.add_tab(self.library_panel, "Library", "Families: presets and yours")
-        self.sidebar.add_tab(self.facts_panel, "Facts", "Critical points, fixed points, cycles, poles")
-        self.sidebar.set_current_widget(self.library_panel)
+        self.sidebar.add_tab(self.info_panel, "Info", "Controls and this map", scroll=False)
+        self.sidebar.set_current_widget(self.facts_panel)
         self.sidebar.currentChanged.connect(self._on_sidebar_tab_changed)
         self.sidebar.collapsedChanged.connect(lambda _c: self._refresh_this_map())
         # Expanding the sidebar by hand makes it the user's choice again.
@@ -3387,32 +3404,39 @@ class SandboxWindow(QMainWindow):
         self._settings_apply_timer.timeout.connect(self.coloring_panel.apply_pending)
         self.settings_panel = self.rendering_panel   # old name
         self.rendering_tab, self.coloring_tab = self.rendering_panel, self.coloring_panel
-        self.orbit_tab = QWidget(self)
-        orbit_layout = QVBoxLayout(self.orbit_tab)
-        orbit_layout.setContentsMargins(18, 12, 18, 12)
-        orbit_layout.setSpacing(8)
-        z0_row = QHBoxLayout()
-        z0_label = QLabel("z₀ =")
-        z0_label.setProperty("mono", True)
-        z0_row.addWidget(z0_label)
-        z0_row.addWidget(self.z0_field, 1)
-        z0_row.addStretch(2)
-        orbit_layout.addLayout(z0_row)
-        orbit_layout.addWidget(self.orbit_panel)
-        self.connect_lines_checkbox = QCheckBox("Connect orbit points", self)
-        self.connect_lines_checkbox.setChecked(True)
-        orbit_layout.addWidget(self.connect_lines_checkbox)
-        orbit_layout.addStretch(1)
-        self.settings_dock.add_tab(self.equation_tab, "Equation", "The map f(z) and its parameters")
+        self.settings_dock.add_tab(self.equation_tab, "Equation", "Edit f(z), its parameters; Build ▾")
         self.settings_dock.add_tab(self.rendering_tab, "Rendering", "Resolution, iterations, threads, cache")
         self.settings_dock.add_tab(self.coloring_tab, "Coloring", "Palette, scaling, Green's function")
-        self.settings_dock.add_tab(self.orbit_tab, "Orbit", "Seed, step and run an orbit")
+        # Collapsed, the dock is one summary line (artboard D): EQUATION, the
+        # typeset f(z), the value of a, and a button per tab.
+        self.dock_summary = QWidget(self)
+        summary = QHBoxLayout(self.dock_summary)
+        summary.setContentsMargins(0, 0, 0, 0)
+        summary.setSpacing(14)
+        summary_title = QLabel("EQUATION", self.dock_summary)
+        summary_title.setProperty("role", "dockTitle")
+        summary.addWidget(summary_title)
+        self.dock_formula = FormulaView(self.dock_summary, compact=True, px=18, height=32,
+                                        max_natural_width=520)
+        self.dock_formula.set_empty_text("(empty map)")
+        summary.addWidget(self.dock_formula, 0)
+        self.dock_param_label = QLabel(self.dock_summary)
+        self.dock_param_label.setProperty("mono", True)
+        self.dock_param_label.setTextFormat(Qt.TextFormat.RichText)
+        self.dock_param_label.setAccessibleName("Value of the active parameter")
+        summary.addWidget(self.dock_param_label)
+        summary.addStretch(1)
+        self.settings_dock.set_summary(
+            self.dock_summary,
+            lambda title, is_open: (f"Edit · Build {'▾' if is_open else '▴'}"
+                                    if title == "Equation" else title))
         # Never shorter (while expanded) than the f(z) row plus a one-line
         # preview: the preview then fits whatever room it gets, never cut off.
         m = eq_layout.contentsMargins()
         self.settings_dock.set_expanded_minimum_height(
             self.settings_dock.header.sizeHint().height() + m.top() + m.bottom()
             + self.equation_panel.minimum_height_with_preview() + 4)
+        self.settings_dock.set_default_extent(SETTINGS_DOCK_DEFAULT_HEIGHT)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.settings_dock)
         # Bottom dock spans the full width under the planes AND the sidebar.
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.BottomDockWidgetArea)
@@ -3558,9 +3582,10 @@ class SandboxWindow(QMainWindow):
         self.orbit_connect_lines_action.setChecked(True)
         self.orbit_connect_lines_action.toggled.connect(self.image_view.set_orbit_connect_lines)
         self.orbit_connect_lines_action.toggled.connect(self.image_view2.set_orbit_connect_lines)
-        # The Orbit tab's checkbox and this menu item are one setting.
-        self.orbit_connect_lines_action.toggled.connect(self.connect_lines_checkbox.setChecked)
-        self.connect_lines_checkbox.toggled.connect(self.orbit_connect_lines_action.setChecked)
+        # The Layers popover's "Connect points" row (under Orbit) mirrors
+        # this one setting -- see _build_layers. Meaningless without the orbit.
+        self.seeded_orbit_action.toggled.connect(self.orbit_connect_lines_action.setEnabled)
+        self.orbit_connect_lines_action.setEnabled(self.seeded_orbit_action.isChecked())
         self.view_menu.addSeparator()
 
         # Legend (Stage 3) -- menu-only, like Fixed Points/Attracting Cycles/
@@ -3615,26 +3640,38 @@ class SandboxWindow(QMainWindow):
         self.info_action.setShortcuts(controls.key_sequences("app.info"))
         self.info_action.triggered.connect(lambda: self.sidebar.reveal(self.info_panel))
 
-        self.statusBar().showMessage("")
-        # Transient controls hint for the pane under the cursor: its OWN
-        # label (right side), so it never overwrites the scale/coordinate
-        # readout in the message area; cleared on leave or after
-        # PANE_HINT_MS.
-        self.pane_hint_label = QLabel(self)
-        self.statusBar().addPermanentWidget(self.pane_hint_label)
+        # ---- status bar: cursor coordinates (left), the controls hint (right) ------
+        # Everything else that used to pass through here -- flashes, pane
+        # hints, the precision-floor warning, render errors -- is a toast
+        # (app.toast) or the top bar's Ready / Rendering… text.
+        self.statusBar().setSizeGripEnabled(False)
+        self.cursor_label = QLabel(self)
+        self.cursor_label.setProperty("mono", True)
+        self.cursor_label.setProperty("role", "statusText")
+        self.cursor_label.setAccessibleName("Cursor coordinates")
+        self.statusBar().addWidget(self.cursor_label, 1)
+        self.controls_hint_button = QPushButton(self._controls_hint_text(), self)
+        self.controls_hint_button.setProperty("role", "statusLink")
+        self.controls_hint_button.setFlat(True)
+        self.controls_hint_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.controls_hint_button.setToolTip("Controls & Shortcuts (the Info tab)")
+        self.controls_hint_button.clicked.connect(self.info_action.trigger)
+        self.statusBar().addPermanentWidget(self.controls_hint_button)
+        self.toast = Toast(self, bottom_anchor=self.settings_dock)
+        self.toast.dismissed.connect(self._on_toast_dismissed)
         self._pane_hint_timer = QTimer(self)
         self._pane_hint_timer.setSingleShot(True)
         self._pane_hint_timer.setInterval(PANE_HINT_MS)
-        self._pane_hint_timer.timeout.connect(self.pane_hint_label.clear)
-        self._status_flash = ""
-        self._status_flash_timer = QTimer(self)
-        self._status_flash_timer.setSingleShot(True)
-        self._status_flash_timer.timeout.connect(self._clear_status_flash)
+        self._pane_hint_timer.timeout.connect(lambda: self.toast.clear(TOAST_PANE_HINT))
+        self._pane_hint_shown: dict[str, float] = {}   # hint text -> when last shown
+        self._precision_state = ""                     # "", "near" or "at"
+        self._precision_dismissed = False
 
-        self._build_overlay_chips()
+        self._build_layers()
         self._update_pane_focus_styling()
         self._sync_mode_controls()
         self._sync_orbit_panel()
+        self._refresh_dock_summary()
 
     def _on_open_settings(self) -> None:
         """File > Settings... / Cmd+, / Ctrl+,: the Rendering tab of the dock
@@ -3645,9 +3682,9 @@ class SandboxWindow(QMainWindow):
         """One checkable QAction per overlay switch (overlay_toggles(): every
         OVERLAY_LAYERS entry and its gated trace, plus the seeded orbit, the
         parameter marker and its crosshair) -- called once from _build_ui.
-        The overlay chips under each plane are built from the SAME list
-        (_build_overlay_chips) and mirror these actions, so the menu and the
-        chips can never disagree.
+        Each plane's Layers ▾ popover is built from the SAME list
+        (_build_layers) and mirrors these actions, so the menu and the
+        popovers can never disagree.
 
         Each action drives BOTH ImageViews (one visual preference, not one
         per pane). A trace's action is enabled only while its layer is on.
@@ -3673,23 +3710,32 @@ class SandboxWindow(QMainWindow):
             setattr(self, f"{toggle.key}_action", action)
         self.view_menu.addSeparator()
 
-    def _build_overlay_chips(self) -> None:
-        """The chip row under each plane, one chip per overlay switch whose
-        gate matches the plane; traces are small secondary chips."""
+    def _build_layers(self) -> None:
+        """Each plane's Layers ▾ popover: one row per overlay switch
+        (overlay_toggles(), the same list as the View menu) whose gate
+        matches the plane; traces are indented secondary rows, and so is
+        Connect Orbit Points, right under Orbit."""
         for frame in self._plane_frames.values():
             for toggle in overlay_toggles():
-                frame.add_chip(toggle.key, self.overlay_actions[toggle.key], toggle.chip_label,
-                               toggle.gate, toggle.swatch, toggle.tooltip,
-                               secondary=toggle.parent is not None)
+                frame.add_layer(toggle.key, self.overlay_actions[toggle.key], toggle.menu_label,
+                                toggle.gate, toggle.swatch, toggle.tooltip,
+                                secondary=toggle.parent is not None)
+                if toggle.key == ORBIT_TOGGLE_KEY:
+                    frame.add_layer(ORBIT_CONNECT_LINES_KEY, self.orbit_connect_lines_action,
+                                    "Connect points", toggle.gate, None,
+                                    "Draw lines between successive orbit points", secondary=True)
+            frame.layers_button.changed.connect(self._equalize_footers)
 
-    def _equalize_chip_rows(self) -> None:
-        """Side by side, both planes' chip rows take the taller one's height,
-        so the two images stay the same size and line up."""
+    def _equalize_footers(self) -> None:
+        """Side by side, both planes' footers (the orbit strip on one, the
+        Layers row on the other) take the taller one's height, so the two
+        images stay the same size and line up. The strip wraps at narrow
+        widths, so this follows the width."""
         frames = [f for f in self._plane_frames.values() if f.isVisible()]
-        height = max((f.chip_rows_height() for f in frames), default=0)
+        height = max((f.footer_height() for f in frames), default=0)
         for f in self._plane_frames.values():
-            if f.chip_row.minimumHeight() != height:
-                f.chip_row.setMinimumHeight(height)
+            if f.footer.minimumHeight() != height:
+                f.footer.setMinimumHeight(height)
 
     def _sync_mode_controls(self) -> None:
         """Each plane's header: title/accent from its current mode's plane,
@@ -3704,7 +3750,7 @@ class SandboxWindow(QMainWindow):
         for pane, frame in self._plane_frames.items():
             plane = "parameter" if pane.render_mode in PARAMETER_PLANE_MODES else "dynamical"
             frame.set_plane(plane)
-            frame.set_chips_visible(explore)
+            frame.set_footer_visible(explore)
             if coupled:
                 family = PARAMETER_MODE_ORDER if plane == "parameter" else DYNAMICAL_MODE_ORDER
                 groups, titles = [[_mode_segment(m) for m in family]], None
@@ -3722,7 +3768,7 @@ class SandboxWindow(QMainWindow):
             frame.set_strategy_text(*strategy_header_text(
                 pane.render_mode, settings.parameter_strategy,
                 settings.parameter_critical_index))
-        self._equalize_chip_rows()
+        self._equalize_footers()
 
     def _show_about_dialog(self) -> None:
         AboutDialog(self).exec()
@@ -3757,6 +3803,8 @@ class SandboxWindow(QMainWindow):
             column.setVisible(coupled or pane is self._focused_pane)
         self._sync_mode_controls()
         self._refresh_render_status()
+        if hasattr(self, "toast"):   # the strip moves with the visible dynamical plane
+            self._sync_orbit_panel()
 
     # ---- orbit strip: follows whichever pane is currently dynamical -------------
     def _current_dynamical_pane(self) -> Pane | None:
@@ -3773,10 +3821,39 @@ class SandboxWindow(QMainWindow):
         return None
 
     def _sync_orbit_panel(self) -> None:
+        """The orbit strip follows the dynamical pane: it drives that pane's
+        orbit and sits under that pane's plane. With no dynamical plane
+        showing (Single view on the parameter plane) it is hidden."""
         dynamical_pane = self._current_dynamical_pane()
         self.orbit_panel.setEnabled(dynamical_pane is not None)
         if dynamical_pane is not None:
             self.orbit_panel.set_image_view(dynamical_pane.image_view)
+        # In Single view only the focused pane shows: the strip goes under
+        # it only when that pane is the dynamical one.
+        showing = dynamical_pane is not None and (
+            self.coupled_view_action.isChecked() or dynamical_pane is self._focused_pane)
+        host = self._plane_frames[dynamical_pane] if showing else None
+        for frame in self._plane_frames.values():
+            if frame is not host:
+                frame.attach_strip(None)
+        if host is not None:
+            host.attach_strip(self.orbit_panel)
+        else:
+            self.orbit_panel.setParent(self)
+            self.orbit_panel.hide()
+        self._equalize_footers()
+
+    def focus_orbit_strip(self) -> None:
+        """Ctrl/Cmd+7 (Go to Tab > Orbit): the cursor goes to the strip's z0
+        field. In Single view on the parameter plane there is no strip, and
+        a toast says so."""
+        if self.orbit_panel.isHidden():
+            self.flash_status("No dynamical plane is showing: switch a plane to Escape, "
+                              "Basins or Green's to seed an orbit")
+            return
+        if self.current_workspace() != "explore":
+            self.show_workspace("explore")
+        self.orbit_panel.focus_seed()
 
     # ---- experiment snapshots: File > Save/Open Experiment... -------------------
     # MODAL DIALOGS AREN'T DIRECTLY TESTABLE (QFileDialog blocks on a real
@@ -4134,13 +4211,14 @@ class SandboxWindow(QMainWindow):
 
     # ---- orbit seed z0: field commit mirrors a dynamical-plane click exactly ----
     def _on_z0_field_committed(self, z0: complex) -> None:
-        # Acts on the FOCUSED pane -- same gate _seed_orbit_at itself uses
-        # -- orbit tracking is a dynamical-plane concept; committing a z0
-        # while the focused pane is looking at the parameter plane is
-        # silently a no-op, matching what clicking the (nonexistent, on
-        # that plane) orbit target would also do.
-        pane = self._focused_pane
-        if pane.render_mode in PARAMETER_PLANE_MODES:
+        # Acts on the pane the orbit strip drives (the dynamical one, the
+        # focused pane when it qualifies -- _current_dynamical_pane): the
+        # field sits in that strip, under that plane. Orbit tracking is a
+        # dynamical-plane concept; with no dynamical plane this is silently
+        # a no-op, matching what clicking the (nonexistent, on that plane)
+        # orbit target would also do.
+        pane = self._current_dynamical_pane()
+        if pane is None or pane.render_mode in PARAMETER_PLANE_MODES:
             return
         pane.image_view.orbit_tracker.seed(self.session.map, self.session.param, z0)
         pane.image_view.orbit_changed.emit()
@@ -4152,9 +4230,9 @@ class SandboxWindow(QMainWindow):
         # unchanged (a harmless re-set to the same value) and clear
         # deliberately does nothing here (see this connection's own
         # comment in _build_ui for why the field outlives Clear). The z0
-        # field describes the FOCUSED pane specifically -- an orbit change
-        # on the OTHER, unfocused pane does not steal the field's display.
-        if pane is not self._focused_pane:
+        # field describes the pane the orbit strip drives -- an orbit change
+        # on the other pane does not steal the field's display.
+        if pane is not self._current_dynamical_pane():
             return
         state = pane.image_view.orbit_tracker.state
         if state is not None:
@@ -4276,11 +4354,12 @@ class SandboxWindow(QMainWindow):
 
     def _on_workspace_changed(self, key: str) -> None:
         """Explore-only controls hide while another workspace shows: Coupled |
-        Single, the overlay chips, and the plane-specific dock tabs (the
-        Equation tab stays: a module may use the map)."""
+        Single, each plane's footer (Layers ▾ and the orbit strip), and the
+        plane-specific dock tabs (the Equation tab stays: a module may use
+        the map)."""
         explore = key == "explore"
         self.top_bar.view_switch.setVisible(explore)
-        plane_tabs = (self.rendering_tab, self.coloring_tab, self.orbit_tab)
+        plane_tabs = (self.rendering_tab, self.coloring_tab)
         if not explore and self.settings_dock.current_widget() in plane_tabs:
             self.settings_dock.set_current_widget(self.equation_tab)
         for widget in plane_tabs:
@@ -4336,12 +4415,19 @@ class SandboxWindow(QMainWindow):
 
     def go_to_destinations(self) -> list[tuple[str, Callable[[], None]]]:
         """What Ctrl+1..9 jump to, in order: the sidebar's tabs, then the
-        dock's tabs, then (when a module registered one) the next workspace."""
+        dock's built-in tabs, the orbit strip's z0 field ("Orbit"), any
+        module dock tabs, then (when a module registered one) the next
+        workspace."""
         out: list[tuple[str, Callable[[], None]]] = []
         for dock in (self.sidebar, self.settings_dock):
             for i in range(dock.count()):
                 widget = dock.widget(i)
                 out.append((dock.tab_text(i), lambda d=dock, w=widget: d.reveal(w)))
+                if widget is self.coloring_tab:
+                    # The orbit strip is not a tab any more (artboard D): its
+                    # shortcut, right after the built-in dock tabs (Ctrl/Cmd+7,
+                    # as before), puts the cursor in the strip's z0 field.
+                    out.append(("Orbit", self.focus_orbit_strip))
         if len(self._workspace_keys) > 1:
             out.append(("Switch Workspace", self.cycle_workspace))
         return out
@@ -4651,6 +4737,7 @@ class SandboxWindow(QMainWindow):
             return
         pane.image_view.set_image(payload, buffer_viewport)
         self._set_render_stage(pane, None)
+        self.toast.clear(TOAST_RENDER_ERROR)
         self._update_status_bar()
 
     def _on_render_failed(self, request_id: int, message: str) -> None:
@@ -4665,12 +4752,15 @@ class SandboxWindow(QMainWindow):
         if not shiboken6.isValid(self):
             return   # the window itself is already torn down
         self._set_render_stage(pane, None)
-        self.statusBar().showMessage(f"render failed: {message}")
+        # Stays until dismissed (×) or the next successful render.
+        self.toast.show_message(f"Render failed: {message}", sticky=True, kind="error",
+                                key=TOAST_RENDER_ERROR)
 
     # ---- top bar: map chip and render status ----------------------------------------
     def _refresh_header(self) -> None:
         self.metadata_header.refresh()
         self._refresh_map_chip()
+        self._refresh_dock_summary()
         self._this_map_dirty = True
         self._refresh_this_map()
 
@@ -4699,15 +4789,25 @@ class SandboxWindow(QMainWindow):
         return rows
 
     def flash_status(self, text: str, ms: int = STATUS_FLASH_MS) -> None:
-        """A transient status-bar message ("Loaded newton3") shown ahead of
-        the scale/cursor readout, which it never replaces."""
-        self._status_flash = text
-        self._status_flash_timer.start(ms)
-        self._render_status_bar()
+        """A transient message ("Loaded newton3"): a toast that fades after
+        ~3 s. (The status bar itself holds only the cursor readout.)"""
+        self.toast.show_message(text, ms)
 
-    def _clear_status_flash(self) -> None:
-        self._status_flash = ""
-        self._render_status_bar()
+    def _on_toast_dismissed(self, key: str) -> None:
+        if key == TOAST_PRECISION:
+            self._precision_dismissed = True   # until the view leaves the floor and returns
+
+    def _refresh_dock_summary(self) -> None:
+        """The collapsed dock's line: the typeset f(z) and the value of a."""
+        if not hasattr(self, "dock_formula"):
+            return
+        formula = self.session.map.to_formula()
+        if not self.dock_formula.set_source(formula):
+            self.dock_formula.set_source("")
+        self.dock_formula.setToolTip(formula)
+        amber = theme.current.amber
+        self.dock_param_label.setText(
+            f'<span style="color:{amber}">a</span> = {format_readout_complex(self.session.param)}')
 
     def map_display_name(self) -> str:
         """The family name while the map is still exactly a library entry,
@@ -4760,7 +4860,9 @@ class SandboxWindow(QMainWindow):
         self.sidebar.show()
         self.settings_dock.show()
         self.sidebar.set_collapsed(False)
-        self.settings_dock.set_collapsed(False)
+        # Artboard D: the bottom dock starts as its one-line summary; a
+        # summary button expands it to that tab.
+        self.settings_dock.set_collapsed(True)
         self._apply_default_dock_sizes()
         # Dock sizes only stick once the window has been laid out; a window
         # not shown yet gets them again from its first showEvent.
@@ -4768,7 +4870,8 @@ class SandboxWindow(QMainWindow):
 
     def _apply_default_dock_sizes(self) -> None:
         self.resizeDocks([self.sidebar], [SIDEBAR_DEFAULT_WIDTH], Qt.Orientation.Horizontal)
-        self.resizeDocks([self.settings_dock], [SETTINGS_DOCK_DEFAULT_HEIGHT], Qt.Orientation.Vertical)
+        if not self.settings_dock.is_collapsed():
+            self.resizeDocks([self.settings_dock], [SETTINGS_DOCK_DEFAULT_HEIGHT], Qt.Orientation.Vertical)
         half = max(1, self.view_splitter.width() // 2)
         self.view_splitter.setSizes([half, half])
 
@@ -4807,12 +4910,14 @@ class SandboxWindow(QMainWindow):
         splitter = settings.value("splitter")
         if splitter is not None:
             self.view_splitter.restoreState(splitter)
-        for dock, key in ((self.sidebar, "sidebar"), (self.settings_dock, "dock")):
+        # A fresh install: the sidebar open, the bottom dock its summary line.
+        for dock, key, default in ((self.sidebar, "sidebar", "false"),
+                                   (self.settings_dock, "dock", "true")):
             tab = settings.value(f"{key}/tab")
             for i in range(dock.count()):
                 if dock.tab_text(i) == tab:
                     dock.set_current_index(i)
-            dock.set_collapsed(str(settings.value(f"{key}/collapsed", "false")).lower() == "true")
+            dock.set_collapsed(str(settings.value(f"{key}/collapsed", default)).lower() == "true")
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -4835,40 +4940,60 @@ class SandboxWindow(QMainWindow):
             self._sidebar_auto_collapsed = False
             self.sidebar.set_collapsed(False)
 
-    # ---- status bar: scale + precision-floor warning ----------------------------
+    # ---- status bar (cursor readout) + precision-floor warning (a toast) ----------
     def _update_status_bar(self) -> None:
-        # Deliberately the EXPENSIVE half (constructs a cdx.Renderer just
-        # to read precision_floor) -- called only at discrete state-change
-        # points (viewport/settings/mode changes, a completed render),
-        # never per mouse-move event. The cheap, per-mouse-move half lives
-        # in _on_cursor_readout_changed below; both write into
-        # _status_base_message/_status_cursor_text and _render_status_bar
-        # combines them, so neither overwrites the other's half of the
-        # displayed message. One shared status bar describes the FOCUSED
-        # pane specifically (see _set_focused_pane, _on_viewport_changed,
-        # _on_mode_changed) -- not a per-pane status bar of its own.
+        """The precision-floor check for the FOCUSED pane. Deliberately the
+        EXPENSIVE half (constructs a cdx.Renderer just to read
+        precision_floor) -- called only at discrete state-change points
+        (viewport/settings/mode changes, a completed render), never per
+        mouse-move event; the cursor readout is _on_cursor_readout_changed.
+
+        Artboard D keeps the status bar to the cursor readout, so the
+        warning is a toast: at the floor it stays until dismissed or the
+        view zooms back out; approaching it, it fades. Each fires once per
+        crossing into that state, not on every pan."""
+        if not hasattr(self, "toast"):
+            return   # still building the window
         vp = self._focused_pane.viewport
         renderer = cdx.Renderer(map=cdx.Map.custom(self.session.map, self.session.param),
                                 viewport=vp, settings=self.session.render_settings)
         floor = renderer.precision_floor
-
-        message = f"scale = {vp.scale:.6e}"
+        self._status_scale = vp.scale
         if vp.scale <= floor:
-            message += (f"   ⚠ AT the precision floor ({floor:.3e}) -- "
-                        "neighbouring pixels are rounding to the same double; "
-                        "this image is degenerate")
+            state = "at"
+            text = (f"⚠ At the precision floor ({floor:.3e}): neighbouring pixels round to "
+                    "the same double, so this image is degenerate")
         elif vp.scale <= floor * PRECISION_WARN_MULTIPLE:
-            message += f"   ⚠ approaching the precision floor ({floor:.3e})"
-        self._status_base_message = message
+            state = "near"
+            text = f"⚠ Approaching the precision floor ({floor:.3e})"
+        else:
+            state, text = "", ""
+        self.precision_warning = text
+        if state != self._precision_state:
+            self._precision_state = state
+            if not state:
+                self._precision_dismissed = False
+                self.toast.clear(TOAST_PRECISION)
+            elif not self._precision_dismissed:
+                self.toast.show_message(text, sticky=state == "at", kind="warning",
+                                        key=TOAST_PRECISION)
         self._render_status_bar()
 
     def _on_pane_hover(self, pane: Pane, inside: bool) -> None:
+        """The controls hint for the pane under the cursor, as a toast --
+        shown on entering a pane, not again for PANE_HINT_REPEAT_S."""
         if inside:
-            self.pane_hint_label.setText(
-                pane_hint(pane.render_mode, coupled=self.coupled_view_action.isChecked()))
-            self._pane_hint_timer.start()
+            hint = pane_hint(pane.render_mode, coupled=self.coupled_view_action.isChecked())
+            self.pane_hint = hint
+            now = time.monotonic()
+            last = self._pane_hint_shown.get(hint)
+            if last is None or now - last > PANE_HINT_REPEAT_S:
+                self._pane_hint_shown[hint] = now
+                self.toast.show_message(hint, PANE_HINT_MS, key=TOAST_PANE_HINT)
+                self._pane_hint_timer.start()
         else:
-            self.pane_hint_label.clear()
+            self.pane_hint = ""
+            self.toast.clear(TOAST_PANE_HINT)
             self._pane_hint_timer.stop()
 
     def _on_cursor_readout_changed(self, text: str) -> None:
@@ -4876,10 +5001,20 @@ class SandboxWindow(QMainWindow):
         self._render_status_bar()
 
     def _render_status_bar(self) -> None:
-        text = f"{self._status_base_message}   {self._status_cursor_text}" \
-            if self._status_cursor_text else self._status_base_message
-        flash = getattr(self, "_status_flash", "")
-        self.statusBar().showMessage(f"{flash}   ·   {text}" if flash else text)
+        """Left: the cursor's coordinates (nothing when it is off the planes)."""
+        if not hasattr(self, "cursor_label"):
+            return
+        self.cursor_label.setText(self._status_cursor_text)
+        scale = getattr(self, "_status_scale", None)
+        self.cursor_label.setToolTip(f"Focused plane: scale = {scale:.6e}" if scale else "")
+
+    def status_text(self) -> str:
+        """What the status bar shows: the cursor readout and the controls hint."""
+        return f"{self.cursor_label.text()}   {self.controls_hint_button.text()}".strip()
+
+    @staticmethod
+    def _controls_hint_text(platform: str | None = None) -> str:
+        return "⌘? controls" if controls.is_mac(platform) else "Ctrl+? controls"
 
     # ---- shutdown ------------------------------------------------------------------
     def closeEvent(self, event) -> None:

@@ -449,6 +449,67 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{ background: {c('teal')}; border-radius: 3px; }}
 
+/* ---- artboard D: orbit strip, Layers popover, dock summary, toasts ---- */
+QFrame[role="orbitStrip"] {{
+    background: {c('surface')}; border: 1px solid {c('border')};
+    border-left: 3px solid {c('amber')}; border-radius: {RADIUS_FRAME}px;
+}}
+QLabel[role="stripTitle"] {{
+    font-family: "{FONT_HEADING}"; font-weight: 600; font-size: {FONT_SIZE_SMALL}px;
+    letter-spacing: 1px; color: {c('amber')}; padding-right: 2px;
+}}
+QFrame[role="orbitStrip"] QPushButton {{ padding: 0 11px; min-height: 28px; font-size: {FONT_SIZE_SMALL}px; }}
+QFrame[role="orbitStrip"] QLineEdit, QFrame[role="orbitStrip"] QAbstractSpinBox {{
+    min-height: 28px; max-height: 28px; padding: 0 6px;
+    background: {c('bg')}; font-size: {FONT_SIZE_SMALL}px;
+}}
+QFrame[role="orbitStrip"] QToolButton[role="ghost"] {{ min-height: 28px; font-size: {FONT_SIZE_SMALL}px; }}
+QLabel[role="readout"] {{ color: {c('text_soft')}; font-size: {FONT_SIZE_SMALL}px; }}
+QLabel[role="capsLabel"] {{
+    color: {c('muted')}; font-size: {FONT_SIZE_CAPTION}px; letter-spacing: 1px;
+}}
+QPushButton[role="ghost"], QToolButton[role="ghost"] {{
+    background: transparent; color: {c('muted')}; border: 1px solid {c('border')};
+}}
+QPushButton[role="ghost"]:hover, QToolButton[role="ghost"]:hover {{ color: {c('text')}; background: {c('raised')}; }}
+QToolButton[role="ghost"] {{ padding: 0 11px; }}
+QFrame[role="popover"] {{
+    background: {c('raised')}; border: 1px solid {c('border_strong')}; border-radius: {RADIUS_FRAME}px;
+}}
+QCheckBox[role="layerRow"] {{ min-height: 28px; }}
+QCheckBox[role="layerRow"][secondary="true"] {{ margin-left: 22px; color: {c('muted')}; font-size: {FONT_SIZE_SMALL}px; }}
+QWidget[role="dockSummary"] {{ background: {c('surface')}; border-top: 1px solid {c('border')}; }}
+QPushButton[role="dockButton"] {{
+    background: transparent; color: {c('muted')}; border: 1px solid {c('border')};
+    padding: 0 12px; font-size: {FONT_SIZE_SMALL}px;
+}}
+QPushButton[role="dockButton"]:hover {{ color: {c('text')}; }}
+QPushButton[role="dockButton"]:checked {{
+    background: {c('raised')}; color: {c('text')}; border: 1px solid {c('border_strong')};
+}}
+QPushButton[role="statusLink"] {{
+    background: transparent; border: 1px solid transparent; color: {c('muted')};
+    font-family: "{FONT_MONO}"; font-size: {FONT_SIZE_CAPTION}px; padding: 0 4px; min-height: 18px;
+}}
+QPushButton[role="statusLink"]:hover {{ color: {c('text')}; }}
+QStatusBar QLabel[role="statusText"] {{ font-family: "{FONT_MONO}"; font-size: {FONT_SIZE_CAPTION}px; }}
+QFrame[role="toast"] {{
+    background: {c('raised')}; border: 1px solid {c('border_strong')}; border-radius: {RADIUS_FRAME}px;
+}}
+QFrame[role="toast"][kind="warning"] {{ border: 1px solid {c('amber')}; }}
+QFrame[role="toast"][kind="error"] {{ border: 1px solid {c('error')}; }}
+QFrame[role="toast"] QLabel {{ font-size: {FONT_SIZE_SMALL}px; }}
+QToolButton[role="disclosure"] {{
+    background: transparent; border: 1px solid transparent; color: {c('teal')};
+    text-align: left; padding: 0 2px; font-size: {FONT_SIZE_SMALL}px;
+}}
+QToolButton[role="disclosure"]:focus {{ border: 1px solid {c('teal')}; }}
+QWidget[role="factsSection"] {{ border-top: 1px solid {c('border')}; }}
+QPushButton[role="foundRow"] {{
+    background: transparent; border: 1px solid transparent; text-align: left; padding: 0; min-height: 22px;
+}}
+QPushButton[role="foundRow"]:hover {{ background: {c('row')}; }}
+
 /* ---- scroll bars ---- */
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}

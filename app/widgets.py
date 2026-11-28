@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPen, QPixmap
@@ -216,6 +216,7 @@ class TabbedDock(QDockWidget):
         self._collapsed = False
         self._expanded_extent: int | None = None
         self._expanded_min_height = 0
+        self._default_extent = 0   # bottom dock: height of a first expand (set_default_extent)
         self.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
         self.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea if side == "right"
                              else Qt.DockWidgetArea.BottomDockWidgetArea)
@@ -254,6 +255,13 @@ class TabbedDock(QDockWidget):
             header_layout.addStretch(1)
         header_layout.addWidget(self.collapse_button)
         self.header = header
+        self._header_layout = header_layout
+        # Summary mode (set_summary): the header becomes one summary line --
+        # lead content, then one button per tab instead of the tab strip.
+        self._summary_lead: QWidget | None = None
+        self._summary_buttons: list[QPushButton] = []
+        self._summary_box: QHBoxLayout | None = None
+        self._summary_label: Callable[[str, bool], str] | None = None
 
         if side == "right":
             header_layout.setContentsMargins(0, 0, 4, 0)
@@ -316,12 +324,87 @@ class TabbedDock(QDockWidget):
         if self.side_bar is not None:
             self.side_bar.insertTab(index, title)
         self.stack.setCurrentIndex(self.tab_bar.currentIndex())
+        self._rebuild_summary_buttons()
         return index
 
     def set_tab_visible(self, index: int, visible: bool) -> None:
         self.tab_bar.setTabVisible(index, visible)
         if self.side_bar is not None:
             self.side_bar.setTabVisible(index, visible)
+        if 0 <= index < len(self._summary_buttons):
+            self._summary_buttons[index].setVisible(visible)
+
+    def is_tab_visible(self, index: int) -> bool:
+        return self.tab_bar.isTabVisible(index)
+
+    # ---- summary mode (bottom dock, artboard D) ----
+    def set_summary(self, lead: QWidget, label: Callable[[str, bool], str] | None = None) -> None:
+        """Turns the bottom dock's header into one summary line: `lead` (e.g.
+        EQUATION, the typeset f(z) and a) on the left, then one button per
+        tab on the right in place of the tab strip and collapse chevron.
+        A button expands the dock to its tab; clicking the button of the
+        tab already open collapses it again. `label(title, open)` gives a
+        button's text (default: the tab's title)."""
+        self._summary_lead = lead
+        self._summary_label = label
+        layout = self._header_layout
+        for w in (self.heading_label, self.tab_bar, self.collapse_button):
+            if w is not None:
+                w.hide()
+        while layout.count():
+            layout.takeAt(0)
+        layout.setContentsMargins(18, 8, 18, 8)
+        layout.setSpacing(10)
+        layout.addWidget(lead, 1)
+        self._summary_box = QHBoxLayout()
+        self._summary_box.setSpacing(8)
+        layout.addLayout(self._summary_box)
+        self.header.setProperty("role", "dockSummary")
+        self.header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.header.setMinimumHeight(48)
+        self._rebuild_summary_buttons()
+
+    def summary_buttons(self) -> list[QPushButton]:
+        return list(self._summary_buttons)
+
+    def summary_button(self, widget: QWidget) -> QPushButton | None:
+        index = self.index_of(widget)
+        return self._summary_buttons[index] if 0 <= index < len(self._summary_buttons) else None
+
+    def _rebuild_summary_buttons(self) -> None:
+        if self._summary_box is None:
+            return
+        for button in self._summary_buttons:
+            self._summary_box.removeWidget(button)
+            button.deleteLater()
+        self._summary_buttons = []
+        for i in range(self.count()):
+            button = QPushButton(self.header)
+            button.setProperty("role", "dockButton")
+            button.setCheckable(True)
+            button.setToolTip(self.tab_bar.tabToolTip(i))
+            button.clicked.connect(lambda _c=False, w=self._contents[i]: self.toggle_tab(w))
+            button.setVisible(self.tab_bar.isTabVisible(i))
+            self._summary_box.addWidget(button)
+            self._summary_buttons.append(button)
+        self._sync_summary_buttons()
+
+    def toggle_tab(self, widget: QWidget) -> None:
+        """A summary button: open the dock on `widget`'s tab, or collapse it
+        when that tab is already the open one."""
+        if not self._collapsed and self.current_widget() is widget and not self.isHidden():
+            self.set_collapsed(True)
+        else:
+            self.reveal(widget)
+
+    def _sync_summary_buttons(self) -> None:
+        for i, button in enumerate(self._summary_buttons):
+            is_open = not self._collapsed and i == self.current_index()
+            title = self.tab_bar.tabText(i)
+            button.setText(self._summary_label(title, is_open) if self._summary_label else title)
+            button.setAccessibleName(f"{title}: {'collapse' if is_open else 'open'}")
+            if button.isChecked() != is_open:
+                button.setChecked(is_open)
 
     def count(self) -> int:
         return self.tab_bar.count()
@@ -362,6 +445,7 @@ class TabbedDock(QDockWidget):
         self.stack.setCurrentIndex(index)
         if self.side_bar is not None and self.side_bar.currentIndex() != index:
             self.side_bar.setCurrentIndex(index)
+        self._sync_summary_buttons()
         self.currentChanged.emit(index)
 
     def _on_tab_clicked(self, index: int) -> None:
@@ -382,6 +466,11 @@ class TabbedDock(QDockWidget):
         self._expanded_min_height = max(0, int(height))
         if not self._collapsed:
             self.setMinimumHeight(self._expanded_min_height)
+
+    def set_default_extent(self, height: int) -> None:
+        """A bottom dock's height the first time it expands (before the user
+        has sized it), e.g. when it starts collapsed."""
+        self._default_extent = max(0, int(height))
 
     def is_collapsed(self) -> bool:
         return self._collapsed
@@ -404,18 +493,28 @@ class TabbedDock(QDockWidget):
                     main.resizeDocks([self], [self._expanded_extent], Qt.Orientation.Horizontal)
         else:
             if collapsed:
-                self._expanded_extent = self.height()
-                self.stack.hide()
+                # Only a height the user could actually see counts as the
+                # one to come back to (not a not-yet-laid-out dock's).
+                if self.isVisible() and self.height() > self.header.sizeHint().height() + 8:
+                    self._expanded_extent = self.height()
+                # Zero height, NOT hide(): a QDockWidget whose content widget
+                # is hidden takes its maximum WIDTH from the title bar alone,
+                # and the collapsed dock then stops short of the window's
+                # right edge instead of spanning it.
+                self.stack.setMaximumHeight(0)
                 self.setMinimumHeight(0)
                 self.setMaximumHeight(self.header.sizeHint().height())
             else:
-                self.stack.show()
+                self.stack.setMaximumHeight(QWIDGETSIZE_MAX)
                 self.setMaximumHeight(QWIDGETSIZE_MAX)
                 self.setMinimumHeight(self._expanded_min_height)
-                if main is not None and self._expanded_extent:
-                    main.resizeDocks([self], [self._expanded_extent], Qt.Orientation.Vertical)
+                extent = self._expanded_extent or self._default_extent
+                if main is not None and extent:
+                    main.resizeDocks([self], [max(extent, self._expanded_min_height)],
+                                     Qt.Orientation.Vertical)
         self._collapsed = collapsed
         self._update_collapse_icons()
+        self._sync_summary_buttons()
         self.collapsedChanged.emit(collapsed)
 
     def _update_collapse_icons(self) -> None:
