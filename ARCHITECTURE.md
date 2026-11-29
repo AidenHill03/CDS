@@ -106,6 +106,28 @@ Every parameter-plane mode agrees on five things. The definitions live in
 used only when `relaxed_newton_power_n` recognises the map structurally.
 `find_attractors` reduces every detected cycle to its minimal period.
 
+#### Targets ("fate") colouring
+
+`render_parameter_targets` and `render_julia_targets` iterate a seed and
+report which of an ordered list of targets the orbit reaches. In the
+parameter plane the seed is an expression in a, or a free critical point or
+critical value by `critical_index`. In the dynamical plane the seed is the
+pixel. Each target t(a) is evaluated once per pixel, or once per frame in
+the dynamical plane.
+
+- *Converges to t* uses `track_critical_orbit`, the same Brent detection,
+  Newton refinement and multiplier test as the parameter planes. Some point
+  of the attracting cycle must be chordally within `tol` of t(a). ∞ is an
+  ordinary target.
+- *Lands on t* uses `first_landings`: some z_n with 1 ≤ n ≤ max_iter is
+  within `tol`.
+- The result is a label image: the first matching row's index, −1 for
+  another attracting cycle, −2 for undecided. It also carries the smooth
+  count, the period, and how many pixels had two rows match.
+- The app (`app/targets.py`) keeps only the compute half (seed, values,
+  match rules, tolerance) in the render-cache key. Colours and shading are
+  applied at paint time, so recolouring never renders.
+
 ### `app/` — the sandbox
 
 The application a user actually operates. Owns mutable session state; the

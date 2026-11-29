@@ -29,6 +29,7 @@
 #include "cdx/forms.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <memory>
 #include <stdexcept>
 
@@ -88,6 +89,56 @@ public:
 private:
     std::atomic<bool> flag_{false};
 };
+
+// Targets mode: a list of (value, match) pairs from Python. value is an
+// expression in a, or "inf" / "∞" (also "infinity"); match is "converges"
+// (default, also "converges to") or "lands" ("lands on").
+Expr compile_or_throw(const std::string& src, const std::string& what) {
+    Expr e;
+    std::string err;
+    if (!e.compile(src, err)) throw py::value_error(what + ": " + err);
+    return e;
+}
+
+std::string trim_lower(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    std::size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    s.erase(0, i);
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::vector<Target> parse_targets(const std::vector<std::pair<std::string, std::string>>& rows) {
+    std::vector<Target> out;
+    out.reserve(rows.size());
+    for (std::size_t j = 0; j < rows.size(); ++j) {
+        Target t;
+        const std::string v = trim_lower(rows[j].first);
+        if (v == "inf" || v == "infinity" || v == "\u221e" || v == "+inf") {
+            t.infinity = true;
+        } else {
+            t.value = compile_or_throw(rows[j].first, "target " + std::to_string(j + 1));
+        }
+        const std::string m = trim_lower(rows[j].second);
+        if (m.empty() || m == "converges" || m == "converges to" || m == "converges_to")
+            t.match = TargetMatch::ConvergesTo;
+        else if (m == "lands" || m == "lands on" || m == "lands_on")
+            t.match = TargetMatch::LandsOn;
+        else
+            throw py::value_error("target " + std::to_string(j + 1) + ": unknown match '" +
+                                  rows[j].second + "' (converges / lands)");
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+py::tuple targets_to_python(TargetsResult&& r) {
+    py::array_t<double> l = image_to_numpy(std::move(r.labels));
+    py::array_t<double> s = image_to_numpy(std::move(r.smooth));
+    py::array_t<double> p = image_to_numpy(std::move(r.period));
+    return py::make_tuple(l, s, p, r.conflicts);
+}
 
 // The reverse of image_to_numpy, for analysis functions (wada_diagnostic,
 // extract_boundary_points) that take an Image: every render_* method hands
@@ -1005,6 +1056,66 @@ PYBIND11_MODULE(cdx, m) {
              "the resolved free critical orbits reached different cycles. "
              "Escape-radius-free. Requires a Custom-wrapped map -- degrades to an "
              "honest all-undetermined image otherwise.")
+
+        .def("render_parameter_targets",
+             [](const Renderer& r, const std::string& seed,
+                const std::vector<std::pair<std::string, std::string>>& targets, double tol,
+                std::shared_ptr<CancelToken> cancel, const std::string& seed_kind, int seed_index) {
+                 TargetSeed sd;
+                 const std::string k = trim_lower(seed_kind);
+                 if (k == "expression" || k.empty()) {
+                     sd.kind = TargetSeed::Kind::Expression;
+                     sd.expr = compile_or_throw(seed, "seed");
+                 } else if (k == "critical_point") {
+                     sd.kind = TargetSeed::Kind::FreeCriticalPoint;
+                 } else if (k == "critical_value") {
+                     sd.kind = TargetSeed::Kind::CriticalValue;
+                 } else {
+                     throw py::value_error("seed_kind must be expression, critical_point or critical_value");
+                 }
+                 sd.index = seed_index;
+                 const std::vector<Target> ts = parse_targets(targets);
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 TargetsResult res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_parameter_targets(sd, ts, tol, cp);
+                 }
+                 return targets_to_python(std::move(res));
+             },
+             py::arg("seed") = "0", py::arg("targets"), py::arg("tol") = 1e-8,
+             py::arg("cancel") = nullptr, py::arg("seed_kind") = "expression",
+             py::arg("seed_index") = 0,
+             "Targets (fate) colouring, parameter plane. Each pixel is a parameter a; "
+             "the seed (an expression in a, or with seed_kind critical_point / "
+             "critical_value the free critical point / its image with critical_index "
+             "seed_index) is iterated max_iter steps and classified against `targets`, "
+             "a list of (value, match): value an expression in a or 'inf'/'\u221e', "
+             "match 'converges' (onto an attracting cycle with a point chordally "
+             "within tol of the value) or 'lands' (some iterate z_n, n >= 1, within "
+             "tol). Returns (labels, smooth, period, conflicts): labels the first "
+             "matching row's index, -1 = another attracting cycle, -2 = undecided; "
+             "smooth the smooth iteration count; period the settled cycle's period "
+             "(0 if none); conflicts the number of pixels where two or more rows "
+             "matched.")
+
+        .def("render_julia_targets",
+             [](const Renderer& r, const std::vector<std::pair<std::string, std::string>>& targets,
+                double tol, std::shared_ptr<CancelToken> cancel) {
+                 const std::vector<Target> ts = parse_targets(targets);
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 TargetsResult res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_julia_targets(ts, tol, cp);
+                 }
+                 return targets_to_python(std::move(res));
+             },
+             py::arg("targets"), py::arg("tol") = 1e-8, py::arg("cancel") = nullptr,
+             "Targets (fate) colouring, dynamical plane: the seed is the pixel z, the "
+             "targets are evaluated once at the bound parameter. Same targets format "
+             "and return value as render_parameter_targets. A composed map has no "
+             "compiled form: every pixel is undecided (-2).")
 
         .def("render_basin",
              [](const Renderer& r, const std::vector<Cycle>& cycles,

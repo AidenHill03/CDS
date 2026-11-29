@@ -94,8 +94,11 @@ struct CriticalOrbitOptions {
     // Escape to infinity for a certified polynomial: |z|^2 > R2 (R2 <= 0:
     // not a certified polynomial; infinity is handled from InfinityStatus).
     double poly_R2 = 0.0;
-    int    poly_degree = 2;
-    double poly_offset = 0.0;          // log|a_d| / (d - 1), see renderer.cpp's PolyEscape
+    // Degree and Boettcher offset log|a_d| / (d - 1) (renderer.cpp's
+    // PolyEscape) for the smooth escape fraction; poly_degree < 2 leaves the
+    // escape value at the integer n - 1.
+    int    poly_degree = 0;
+    double poly_offset = 0.0;
 };
 
 struct CriticalOrbitOutcome {
@@ -113,6 +116,20 @@ struct CriticalOrbitOutcome {
 // `inf` is infinity's status for the same map (ignored when opts.poly_R2 > 0).
 CriticalOrbitOutcome track_critical_orbit(const CompiledMap& f, const InfinityStatus& inf, Cplx c0,
                                           const CriticalOrbitOptions& opts);
+
+// "Lands on": for each of `points` (infinity allowed), the first step n in
+// [1, budget] with z_n chordally within `tol` of it, or 0 if none, written to
+// first_hit (resized to points.size()). Stops early once every point is hit,
+// at a fixed infinity, on NaN, or -- for a certified polynomial (poly_R2 > 0)
+// -- once |z|^2 > poly_R2 and every unhit finite point is inside |z| (past
+// the certified radius |f(z)| > |z|, so the orbit can never come back).
+void first_landings(const CompiledMap& f, const InfinityStatus& inf, Cplx c0,
+                    const std::vector<Cplx>& points, double tol, int budget, double poly_R2,
+                    std::vector<int>& first_hit);
+
+// Chordal distance with infinity (or anything past double range) as the
+// north pole -- the convention every function here uses.
+double sphere_chordal(Cplx z, Cplx w);
 
 // TRUE if a and b reached the same attractor: both infinity, or the same
 // period with a point of one chordally within `tol` of the first point of

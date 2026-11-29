@@ -230,7 +230,17 @@ CriticalOrbitOutcome track_critical_orbit(const CompiledMap& f, const InfinitySt
         // R_inf (chordal distance tol) at step n gives n - 1.
         const double base = static_cast<double>(n - 1);
         double nu = base;
-        if (!poly && std::isfinite(m2) && m2 > 1.0) {
+        if (poly && std::isfinite(m2) && opts.poly_degree >= 2) {
+            // The smooth escape fraction, log-log between R and |z_n| with the
+            // Boettcher offset (renderer.cpp's PolyEscape); n is the first
+            // step past R, so the crossing is in (n-1, n] as below.
+            const double num = 0.5 * std::log(m2) + opts.poly_offset;
+            const double den = 0.5 * std::log(opts.poly_R2) + opts.poly_offset;
+            double c = 0.0;
+            if (num > 0.0 && den > 0.0)
+                c = -std::log(num / den) / std::log(static_cast<double>(opts.poly_degree));
+            nu = std::isfinite(c) ? base + std::clamp(c, -1.0, 0.0) : base;
+        } else if (!poly && std::isfinite(m2) && m2 > 1.0) {
             const double log_mod = 0.5 * std::log(m2);
             // n is the first step inside R_inf, so the crossing was in
             // (n-1, n]: the correction is clamped to [-1, 0] (see try_cycle).
@@ -298,6 +308,68 @@ CriticalOrbitOutcome track_critical_orbit(const CompiledMap& f, const InfinitySt
     }
     out.steps = opts.budget;
     return out;   // out of budget: undetermined
+}
+
+double sphere_chordal(Cplx z, Cplx w) { return chordal(z, w); }
+
+void first_landings(const CompiledMap& f, const InfinityStatus& inf, Cplx c0,
+                    const std::vector<Cplx>& points, double tol, int budget, double poly_R2,
+                    std::vector<int>& first_hit) {
+    const std::size_t k = points.size();
+    first_hit.assign(k, 0);
+    if (k == 0) return;
+    std::size_t remaining = k;
+    // Finite targets: |t|^2, for the polynomial early exit; -1 marks infinity.
+    double norms[16];
+    std::vector<double> heap;
+    double* t2 = norms;
+    if (k > 16) { heap.resize(k); t2 = heap.data(); }
+    for (std::size_t j = 0; j < k; ++j) {
+        const double nt = std::norm(points[j]);
+        t2[j] = (finite(points[j]) && nt < kAtInfinity2) ? nt : -1.0;
+    }
+    auto hit_infinity = [&](int n) {
+        for (std::size_t j = 0; j < k; ++j)
+            if (first_hit[j] == 0 && t2[j] < 0.0) { first_hit[j] = n; --remaining; }
+    };
+
+    // Tests z_n against every unhit point; true once all are hit.
+    auto test = [&](int n, double xr, double xi) {
+        const Cplx z(xr, xi);
+        for (std::size_t j = 0; j < k; ++j)
+            if (first_hit[j] == 0 && chordal(z, points[j]) < tol) { first_hit[j] = n; --remaining; }
+        return remaining == 0;
+    };
+    // Past the certified radius |z_n| only grows. An unhit finite t with
+    // |z| >= 2|t| stays chordally >= 1/sqrt(2(1+|t|^2)) away from every later
+    // iterate; once that clears tol for every unhit finite target and no
+    // infinity target is left, nothing more can be hit.
+    auto poly_done = [&](double m2) {
+        if (!(poly_R2 > 0.0 && m2 > poly_R2 && m2 >= 1.0)) return false;
+        for (std::size_t j = 0; j < k; ++j) {
+            if (first_hit[j] != 0) continue;
+            if (t2[j] < 0.0) return false;
+            if (!(4.0 * t2[j] < m2 && 2.0 * (1.0 + t2[j]) * tol * tol < 1.0)) return false;
+        }
+        return true;
+    };
+
+    double zr = c0.real(), zi = c0.imag();
+    int n0 = 1;
+    if (!finite(c0) || !(zr * zr + zi * zi < kAtInfinity2)) {
+        // A seed at infinity: z_1 = f(inf).
+        if (inf.fixed) { hit_infinity(1); return; }
+        zr = inf.image.real();
+        zi = inf.image.imag();
+        if (test(1, zr, zi)) return;
+        n0 = 2;
+    }
+    for (int n = n0; n <= budget; ++n) {
+        if (!sphere_step(f, inf, zr, zi)) { hit_infinity(n); return; }   // at a fixed infinity
+        const double m2 = zr * zr + zi * zi;
+        if (!(m2 == m2)) return;   // NaN: no further landing can be claimed
+        if (test(n, zr, zi) || poly_done(m2)) return;
+    }
 }
 
 bool same_attractor(const CriticalOrbitOutcome& a, const CriticalOrbitOutcome& b, double tol) {
