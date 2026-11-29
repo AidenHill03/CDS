@@ -3685,6 +3685,23 @@ def main() -> None:
     check(window.session.found.points(family) == [] and window.facts_panel._found_group.isHidden(),
           "Clear found forgets this family's points and hides the section")
 
+    # ---- Part 3: rational forms ------------------------------------------------------------
+    print("\nrational forms: the Equation tab's picker follows a:")
+    eqf = window.equation_panel
+    window.settings_dock.reveal(window.equation_tab)
+    lib._select_by_name("mcmullen2")
+    lib._load_selected()
+    eqf.set_form("partial")
+    window._apply_param_change(complex(-0.15, 0.1))
+    QTest.qWait(150)
+    app.processEvents()
+    check(eqf.form_at_text() == "at a = −0.15 + 0.1i"
+          and eqf.form_view().plain_text() == "z² + (−0.15 + 0.1i)/z²",
+          "a parameter-plane change re-derives the partial fractions at the new a (debounced)")
+    check([a.text() for a in eqf.build_menu().actions()][1:] == ["From zeros & poles…", "From poles & residues…"],
+          "Build ▾ lists the two new builders")
+    eqf.set_form("expression")
+
     # ---- UI redesign, Step 7: undo history of a; layout persistence ----------------------
     print("\nundo history of a (Cmd/Ctrl+Z in a plane):")
     window.coupled_view_action.setChecked(True)

@@ -4749,6 +4749,7 @@ class SandboxWindow(QMainWindow):
             self.session.param = a
             self.param_field.set_value(a)
             self.facts_panel.refresh()
+            self.equation_panel.schedule_form_refresh()
             self._refresh_header()
             if clicked_pane.render_mode in PARAMETER_PLANE_MODES:
                 # Triggers _on_mode_changed, which itself renders -- so
@@ -4811,6 +4812,7 @@ class SandboxWindow(QMainWindow):
         self.session.param = a
         self.param_field.set_value(a)
         self.facts_panel.refresh()
+        self.equation_panel.schedule_form_refresh()
         self._refresh_header()
         for pane in self.panes:
             if pane.render_mode in PARAMETER_PLANE_MODES:

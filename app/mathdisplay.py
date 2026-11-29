@@ -124,6 +124,13 @@ class Deriv:
     x: object
 
 
+@dataclass(frozen=True)
+class Note:
+    """Upright text inside a formula ("… (+12 more)") -- never produced by
+    the parser; app.forms builds it when a form has more terms than shown."""
+    text: str
+
+
 MAX_DEGREE = 40
 WARN_DEGREE = 25
 
@@ -430,6 +437,8 @@ def plain_text(node) -> str:
     def go(n) -> str:
         if isinstance(n, Num):
             return _num_text(n.text)
+        if isinstance(n, Note):
+            return n.text
         if isinstance(n, Imag):
             return (_num_text(n.coef) if n.coef else "") + n.letter
         if isinstance(n, Var):
@@ -915,6 +924,8 @@ class _Builder:
         st = self.st
         if isinstance(n, Num):
             return self._number(n.text, px)
+        if isinstance(n, Note):
+            return Row([Space(px / 6), Glyph(n.text, px * 0.85)])
         if isinstance(n, Imag):
             unit = Glyph(n.letter, px)
             if n.coef is None:
@@ -1221,6 +1232,7 @@ class FormulaView(QWidget):
         self._natural_key = None
         self._natural_box: Box | None = None
         self._caption = ""
+        self._tooltip_source: str | None = None
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         if compact:
             self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -1233,6 +1245,7 @@ class FormulaView(QWidget):
 
     # ---- state ------------------------------------------------------------------
     def set_source(self, text: str) -> bool:
+        self._tooltip_source = None
         if not text.strip():
             self._source, self._node, self._greyed = text, None, False
             self._changed()
@@ -1246,6 +1259,15 @@ class FormulaView(QWidget):
         self._source, self._node, self._greyed = text, node, False
         self._changed()
         return True
+
+    def set_node(self, node, key: str, tooltip_source: str = "") -> None:
+        """Shows a display AST built by the caller (app.forms) rather than
+        parsed from typed text. `key` identifies it for the layout caches
+        (it is what source() returns); the tooltip shows `tooltip_source`
+        typeset when given (the untruncated form), else this node."""
+        self._source, self._node, self._greyed = key, node, False
+        self._tooltip_source = tooltip_source
+        self._changed()
 
     def set_empty_text(self, text: str) -> None:
         self._empty_text = text
@@ -1371,7 +1393,8 @@ class FormulaView(QWidget):
 
     def event(self, e) -> bool:
         if e.type() == QEvent.Type.ToolTip and self._tooltip and self._node is not None:
-            FormulaToolTip.show_for(self, e.globalPos(), self._source, self._caption)
+            FormulaToolTip.show_for(self, e.globalPos(), self._tooltip_source or self._source,
+                                    self._caption, None if self._tooltip_source else self._node)
             return True
         if e.type() == QEvent.Type.Leave:
             FormulaToolTip.hide_for(self)
@@ -1409,10 +1432,16 @@ class FormulaToolTip(QFrame):
         return cls._instance
 
     @classmethod
-    def show_for(cls, owner: QWidget, global_pos: QPoint, source: str, caption: str = "") -> None:
+    def show_for(cls, owner: QWidget, global_pos: QPoint, source: str, caption: str = "",
+                 node=None) -> None:
+        """`node`: show this AST (a caller-built form) instead of parsing
+        `source`."""
         tip = cls.instance()
         tip.owner = owner
-        tip.view.set_source(source)
+        if node is not None and not isinstance(node, str):
+            tip.view.set_node(node, source)
+        else:
+            tip.view.set_source(source)
         tip.caption.setText(caption)
         tip.caption.setVisible(bool(caption))
         tip.adjustSize()
