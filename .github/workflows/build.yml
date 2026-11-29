@@ -169,13 +169,15 @@ jobs:
           python cdx/test/test_detection.py
           echo "=== cdx/test/test_forms.py (factored / partial-fraction forms) ==="
           python cdx/test/test_forms.py
+          echo "=== cdx/test/test_targets.py (Targets colouring) ==="
+          python cdx/test/test_targets.py
           for mod in app.test_about_dialog app.test_color app.test_complex_field app.test_controls \
                      app.test_facts_panel app.test_library_panel app.test_metadata_header \
                      app.test_orbit_panel app.test_orbit_tracker app.test_render_cache \
                      app.test_sandbox app.test_session app.test_settings \
                      app.test_settings_panel app.test_equation_panel app.test_pane \
                      app.test_theme app.test_mathdisplay app.test_family_builder app.test_popups app.test_forms \
-                     app.test_label_cuts; do
+                     app.test_label_cuts app.test_targets; do
             echo "=== $mod ==="
             python -m "$mod"
           done

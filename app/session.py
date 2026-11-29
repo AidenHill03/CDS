@@ -28,10 +28,19 @@ import cdx
 from app.detection import FoundStore, PreimageState
 from app.render_cache import RenderCache, make_key
 from app.settings import Settings
+from app.targets import TargetsConfig, legacy_preset, make_payload
 from app.version import VERSION
 
+# How many times render_map has actually COMPUTED an image (a cache miss),
+# process-wide. Tests read it to prove that something -- a Targets colour
+# change, say -- did not render.
+RENDER_COMPUTE_COUNT = 0
+
 RENDER_MODES = ("julia", "parameter", "basin", "greens", "parameter_greens", "parameter_basin",
-                "parameter_period")
+                "parameter_period", "targets", "parameter_targets")
+
+# The Targets ("fate") mode in each plane -- see app/targets.py.
+TARGETS_MODES = ("targets", "parameter_targets")
 
 # Which modes render the PARAMETER plane (pixel = a value of the map's
 # own free parameter `a`, orbit seeded at that parameter's critical
@@ -48,7 +57,7 @@ RENDER_MODES = ("julia", "parameter", "basin", "greens", "parameter_greens", "pa
 # app/sandbox.py's own gates, all keyed off membership here rather than a
 # per-mode name list.
 PARAMETER_PLANE_MODES = frozenset({"parameter", "parameter_greens", "parameter_basin",
-                                   "parameter_period"})
+                                   "parameter_period", "parameter_targets"})
 
 def default_library() -> cdx.FamilyLibrary:
     """The built-in families: cdx's own six (FamilyLibrary.with_defaults())
@@ -166,13 +175,18 @@ def _parameter_strategy(strategy: str) -> cdx.ParameterStrategy:
     return cdx.ParameterStrategy.Slowest
 
 
+def _targets_or_default(targets: TargetsConfig | None) -> TargetsConfig:
+    return targets if targets is not None else legacy_preset()
+
+
 def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Viewport,
                settings: cdx.RenderSettings, mode: str,
                cancel: cdx.CancelToken | None = None,
                cache: RenderCache | None = None,
                potential: str = "pragmatic",
                strategy: str = "slowest",
-               critical_index: int = 0):
+               critical_index: int = 0,
+               targets: TargetsConfig | None = None):
     """Renders `rational_map` at `param` over `viewport`/`settings`, in the
     given mode. A free function rather than a Session method, and taking
     every value explicitly rather than reading them off a Session, so a
@@ -298,6 +312,12 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
         selected by `critical_index` (cdx.CriticalPointFamily.FromMap), or
         the closed-form seeds when cdx.relaxed_newton_power_n recognises
         the map as relaxed Newton of z^n - 1. Escape-radius-free.
+      - "targets"/"parameter_targets" (app/targets.py) return a
+        TargetsPayload: stacked (labels, smooth, period) with the render's
+        conflict count as `.conflicts`. labels is the first matching target
+        row's index, -1 another attracting cycle, -2 undecided. Only
+        `targets`' COMPUTE half (seed, values, match rules, tolerance) is in
+        the cache key; its colours are applied at paint time.
     """
     if mode not in RENDER_MODES:
         raise ValueError(f"unknown render mode {mode!r}; must be one of {RENDER_MODES}")
@@ -308,10 +328,16 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                        viewport.resolution, settings.max_iter, settings.escape_radius, settings.tol,
                        potential if mode in ("greens", "parameter_greens") else None,
                        (strategy, critical_index) if mode == "parameter" else
-                       critical_index if mode == "parameter_period" else None)
+                       critical_index if mode == "parameter_period" else
+                       _targets_or_default(targets).compute_key(
+                           "parameter" if mode == "parameter_targets" else "dynamical")
+                       if mode in TARGETS_MODES else None)
         cached = cache.get(key)
         if cached is not None:
             return cached
+
+    global RENDER_COMPUTE_COUNT
+    RENDER_COMPUTE_COUNT += 1
 
     renderer = cdx.Renderer(map=cdx.Map.custom(rational_map, param), viewport=viewport,
                             settings=settings)
@@ -398,6 +424,18 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
         periods, undetermined, is_infinity, mixed = renderer.render_parameter_period(
             family, n, cancel, critical_index)
         array = np.stack([periods, undetermined, is_infinity, mixed])
+    elif mode == "parameter_targets":
+        cfg = _targets_or_default(targets)
+        kind = cfg.seed_kind
+        labels, smooth, period, conflicts = renderer.render_parameter_targets(
+            cfg.seed if kind == "expression" else "0", cfg.engine_targets(), cfg.tolerance,
+            cancel, kind, cfg.seed_index)
+        array = make_payload(labels, smooth, period, conflicts)
+    elif mode == "targets":
+        cfg = _targets_or_default(targets)
+        labels, smooth, period, conflicts = renderer.render_julia_targets(
+            cfg.engine_targets(), cfg.tolerance, cancel)
+        array = make_payload(labels, smooth, period, conflicts)
     else:
         raise AssertionError(f"unreachable: mode={mode!r}")
 
@@ -439,6 +477,9 @@ class Session:
         self.found = FoundStore()
         self.preimages: PreimageState | None = None
         self.component_boundary: tuple[str, list[complex]] | None = None
+        # The Targets mode's settings (app/targets.py), shared by both planes;
+        # saved with the session.
+        self.targets: TargetsConfig = legacy_preset()
 
     @property
     def settings(self) -> Settings:
@@ -482,7 +523,8 @@ class Session:
                           render_mode, cancel=cancel, cache=self.cache,
                           potential=self._settings.greens_potential,
                           strategy=self._settings.parameter_strategy,
-                          critical_index=self._settings.parameter_critical_index)
+                          critical_index=self._settings.parameter_critical_index,
+                          targets=self.targets)
 
     # ---- equation editing (Stage 4 of the P/Q milestone) ------------------------
     # The equation panel's own "Apply"/"Add Pole"/"Add Zero" actions, each a
@@ -814,6 +856,8 @@ class Session:
             # Part 2: an optional key, so an older reader simply ignores it
             # and an older file (none) restores with nothing found.
             "found": self.found.to_dict(),
+            # Optional too: the Targets mode's settings.
+            "targets": self.targets.to_dict(),
         }
 
     def restore_from_snapshot(self, data: dict) -> tuple[list[tuple[cdx.Viewport, str]], int, bool,
@@ -892,6 +936,9 @@ class Session:
             if preview is not None and not isinstance(preview, str):
                 raise ValueError("preview must be a string (base64 PNG) or absent/null")
             found = FoundStore.from_dict(data.get("found") or {})
+            targets_data = data.get("targets")
+            targets = (legacy_preset() if targets_data is None
+                       else TargetsConfig.from_dict(targets_data))
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"malformed experiment snapshot: {exc}") from exc
 
@@ -903,6 +950,7 @@ class Session:
         self.param = param
         self.render_settings = render_settings
         self.found = found
+        self.targets = targets
         self.preimages = None
         self.component_boundary = None
         return panes, focused_index, coupled, orbit, preview

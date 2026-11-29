@@ -3201,8 +3201,8 @@ def main() -> None:
     check(left.mode_control.items() == sandbox_module.PARAMETER_MODE_ORDER
           and right.mode_control.items() == sandbox_module.DYNAMICAL_MODE_ORDER,
           "Coupled: the left pane offers only parameter-plane modes, the right only dynamical")
-    check(left.mode_control.labels() == ["Escape", "Green's", "Cycles", "Period"]
-          and right.mode_control.labels() == ["Escape", "Basins", "Green's"]
+    check(left.mode_control.labels() == ["Escape", "Green's", "Cycles", "Period", "Targets"]
+          and right.mode_control.labels() == ["Escape", "Basins", "Green's", "Targets"]
           and not any(m in left.mode_control.labels() + right.mode_control.labels()
                       for m in sandbox_module.RENDER_MODES),
           "segments show friendly labels, never the RENDER_MODES ids")

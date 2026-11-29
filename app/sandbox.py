@@ -58,7 +58,8 @@ from app.facts_panel import (FactsPanel, _classify, _is_inf, critical_orbit_fate
 from app.info_panel import InfoPanel
 from app import label_cuts as label_cuts_module
 from app.family_views import (parameter_view_for, rename_family_meta, save_parameter_view,
-                              save_parameter_strategy, stored_parameter_strategy,
+                              save_parameter_strategy, save_targets_preset,
+                              stored_parameter_strategy,
                                set_thumbnail_key, thumbnail_key)
 from app.library_panel import (LibraryPanel, _placeholder_icon, default_dynamical_view,
                                default_view_for_mode)
@@ -69,8 +70,8 @@ from app.orbit_tracker import OrbitTracker
 from app.pane import Pane
 from app.render_cache import RenderCache
 from app.session import (DEFAULT_PARAMETER_VIEW_CENTER, DEFAULT_PARAMETER_VIEW_SCALE,
-                         PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES, RENDER_MODES, Session,
-                         render_map)
+                         PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES, RENDER_MODES, TARGETS_MODES,
+                         Session, render_map)
 from app.settings import (DEFAULT_PARAMETER_STRATEGY, Settings, family_meta_path_for,
                           library_path, load_settings, preview_path_for, previews_dir,
                           save_settings)
@@ -78,6 +79,8 @@ from app.settings_panel import (COLORING_GROUPS, RENDERING_GROUPS, SETTINGS_APPL
                                 SettingsPanel)
 from app.version import PRODUCT_NAME
 from app.plane_frame import PlaneFrame
+from app.targets import TargetsConfig, color_targets, describe_pixel, legacy_preset
+from app.targets_panel import TargetsPanel
 from app.toast import Toast
 from app.widgets import FlowLayout, Segment, TabbedDock, TopBar
 
@@ -117,6 +120,7 @@ STATUS_FLASH_MS = 3000
 TOAST_PRECISION = "precision"
 TOAST_RENDER_ERROR = "render_error"
 TOAST_PANE_HINT = "pane_hint"
+TOAST_TARGET_CONFLICTS = "target_conflicts"
 # The Layers row for View > Connect Orbit Points (a secondary row under Orbit).
 ORBIT_CONNECT_LINES_KEY = "orbit_connect_lines"
 # Undo history of the parameter a (plane clicks, nudges, typed values).
@@ -142,8 +146,13 @@ MODE_LABELS: dict[str, tuple[str, str]] = {
     "julia": ("Escape", "Escape time of each starting point z"),
     "basin": ("Basins", "Basins of attraction, colored by attractor (infinity included)"),
     "greens": ("Green's", "Green's function (escape-rate potential) of each starting point z"),
+    "parameter_targets": ("Targets", "Where the seed's orbit goes, for each parameter a: coloured "
+                                     "by which of your targets it reaches (Coloring tab)"),
+    "targets": ("Targets", "Where each starting point z goes: coloured by which of your targets "
+                           "it reaches (Coloring tab)"),
 }
-PARAMETER_MODE_ORDER = ["parameter", "parameter_greens", "parameter_basin", "parameter_period"]
+PARAMETER_MODE_ORDER = ["parameter", "parameter_greens", "parameter_basin", "parameter_period",
+                        "parameter_targets"]
 
 # How the header names a non-default parameter strategy.
 STRATEGY_HEADER_NAMES = {"slowest": "slowest", "fastest": "fastest", "per_critical": "per-critical"}
@@ -168,7 +177,7 @@ def strategy_header_text(mode: str, strategy: str, critical_index: int) -> tuple
         name += f" #{critical_index}"
     tooltip = STRATEGY_TOOLTIPS.get(strategy, "").format(index=critical_index)
     return f"{MODE_LABELS[mode][0]} · {name}", tooltip
-DYNAMICAL_MODE_ORDER = ["julia", "basin", "greens"]
+DYNAMICAL_MODE_ORDER = ["julia", "basin", "greens", "targets"]
 assert set(MODE_LABELS) == set(RENDER_MODES) == set(PARAMETER_MODE_ORDER + DYNAMICAL_MODE_ORDER)
 assert set(PARAMETER_MODE_ORDER) == set(PARAMETER_PLANE_MODES)
 
@@ -1115,7 +1124,7 @@ def _overscanned(viewport: cdx.Viewport, factor: float) -> cdx.Viewport:
 
 
 def array_to_qimage(payload, mode: str, settings: Settings,
-                    max_iter: int) -> QImage:
+                    max_iter: int, targets: TargetsConfig | None = None) -> QImage:
     """Converts a cdx render payload (see session.render_map's own
     docstring for what `payload` actually is per mode) into a displayable,
     COLORED QImage.
@@ -1202,7 +1211,15 @@ def array_to_qimage(payload, mode: str, settings: Settings,
     Coloring is a pure DISPLAY-time transform, deliberately not baked into
     what RenderCache stores (raw float arrays) -- changing the palette must
     never be a cache key or trigger a re-render, only a re-paint.
+
+    "targets"/"parameter_targets" (app/targets.py) are categorical too:
+    stacked (labels, smooth, period), coloured by `targets`' rows
+    (color_targets) -- which is why `targets` is an argument here at all.
     """
+    if mode in TARGETS_MODES:
+        cfg = targets if targets is not None else legacy_preset()
+        rgb = color_targets(np.flipud(payload[0]), np.flipud(payload[1]), cfg, max_iter)
+        return _rgb_to_qimage(rgb)
     if mode == "basin":
         labels = np.flipud(payload[0])
         iterations = np.flipud(payload[1])
@@ -1315,7 +1332,8 @@ class RenderTask:
                 viewport: cdx.Viewport, settings: cdx.RenderSettings, mode: str,
                 cancel: cdx.CancelToken, cache: RenderCache | None = None,
                 potential: str = "pragmatic",
-                strategy: str = "slowest", critical_index: int = 0):
+                strategy: str = "slowest", critical_index: int = 0,
+                targets: TargetsConfig | None = None):
         self.request_id = request_id
         self.rational_map = rational_map
         self.param = param
@@ -1338,6 +1356,9 @@ class RenderTask:
         # off `settings`, since it changes computed values.
         self.strategy = strategy
         self.critical_index = critical_index
+        # The Targets settings, copied: the GUI thread may edit the session's
+        # own while this runs.
+        self.targets = targets.copy() if targets is not None else None
         self.signals = RenderSignals()
 
     def run(self) -> None:
@@ -1362,7 +1383,8 @@ class RenderTask:
             preview_buffer_viewport = _overscanned(preview_viewport, PREVIEW_OVERSCAN_FACTOR)
             preview_array = render_map(self.rational_map, self.param, preview_buffer_viewport,
                                        self.settings, self.mode, self.cancel, self.cache,
-                                       self.potential, self.strategy, self.critical_index)
+                                       self.potential, self.strategy, self.critical_index,
+                                       self.targets)
             if self.cancel.is_cancelled:
                 return
             self.signals.partial_ready.emit(self.request_id, preview_array, preview_buffer_viewport)
@@ -1370,7 +1392,8 @@ class RenderTask:
             full_buffer_viewport = _overscanned(self.viewport, FULL_OVERSCAN_FACTOR)
             full_array = render_map(self.rational_map, self.param, full_buffer_viewport,
                                     self.settings, self.mode, self.cancel, self.cache,
-                                    self.potential, self.strategy, self.critical_index)
+                                    self.potential, self.strategy, self.critical_index,
+                                    self.targets)
             if self.cancel.is_cancelled:
                 return
             self.signals.full_ready.emit(self.request_id, full_array, full_buffer_viewport)
@@ -1539,6 +1562,9 @@ class ImageView(QWidget):
     viewport_changed = Signal()
     orbit_changed = Signal()
     cursor_readout_changed = Signal(str)
+    # The Targets fate of the pixel under the cursor ("→ 1", "other:
+    # 2-cycle", "undecided"), or "" off a Targets image -- for the Info tab.
+    target_fate_changed = Signal(str)
     # True when the cursor enters this pane, False when it leaves -- the
     # window shows a transient controls hint for the pane (pane_hint).
     hover_changed = Signal(bool)
@@ -1787,7 +1813,8 @@ class ImageView(QWidget):
         # for a RATIONAL map's render (Stage 2/Stage 3 -- see render_map/
         # array_to_qimage's own docstrings, distinguished the SAME way
         # there: ndim, not a second flag threaded through).
-        stacked = (mode in ("basin", "parameter_basin", "parameter_period", "julia", "parameter") or
+        stacked = (mode in ("basin", "parameter_basin", "parameter_period", "julia", "parameter",
+                            *TARGETS_MODES) or
                   (mode in ("greens", "parameter_greens") and payload.ndim == 3))
         if stacked:
             height, width = payload[0].shape
@@ -1812,6 +1839,9 @@ class ImageView(QWidget):
         if mode == "basin":
             label = payload[0][raw_row, col]
             return "unresolved" if label == 0.0 else f"basin = {int(label)}"
+        if mode in TARGETS_MODES:
+            return describe_pixel(payload[0][raw_row, col], payload[2][raw_row, col],
+                                  self.session.targets)
         if mode in ("greens", "parameter_greens") and stacked:
             value = payload[0][raw_row, col]
             exact = payload[1][raw_row, col]
@@ -2219,7 +2249,7 @@ class ImageView(QWidget):
         # set_image is ever called -- this can never run with a mode that
         # doesn't match what was actually rendered.
         image = array_to_qimage(payload, self.pane.render_mode, self.session.settings,
-                                self.session.render_settings.max_iter)
+                                self.session.render_settings.max_iter, self.session.targets)
         self._pixmap = QPixmap.fromImage(image)
         self._buffer_viewport = buffer_viewport
         # Raw payload + the mode it was rendered under, kept for the cursor
@@ -2235,6 +2265,13 @@ class ImageView(QWidget):
         self._buffer_labelled = (self._buffer_mode == "julia" and
                                  not cdx.polynomial_escape_certified(self.session.map))
         self.update()
+
+    def recolor(self) -> None:
+        """Repaints from the last rendered payload with the CURRENT colour
+        settings -- no render (Targets colours; see SandboxWindow.recolor_targets)."""
+        if (self._buffer_payload is not None and self._buffer_viewport is not None
+                and self._buffer_mode == self.pane.render_mode):
+            self.set_image(self._buffer_payload, self._buffer_viewport)
 
     def no_effect_parameter_message(self) -> str | None:
         """None ordinarily. On a PARAMETER-plane pane for a map where `a`
@@ -2604,6 +2641,8 @@ class ImageView(QWidget):
         # coordinate (and, mid-pan, what's still on screen at that point)
         # stays meaningful throughout the gesture, not just once it ends.
         self.cursor_readout_changed.emit(self.cursor_readout_text(pos))
+        self.target_fate_changed.emit(
+            (self._sample_at_pixel(pos) or "") if self._buffer_mode in TARGETS_MODES else "")
 
     def enterEvent(self, event) -> None:
         self._update_cursor(QApplication.queryKeyboardModifiers())
@@ -2614,6 +2653,7 @@ class ImageView(QWidget):
         if self._gesture is None:
             self._update_cursor()
         self.cursor_readout_changed.emit("")
+        self.target_fate_changed.emit("")
         self.hover_changed.emit(False)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -2869,6 +2909,7 @@ class ImageView(QWidget):
 def compose_export_image(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Viewport,
                          render_mode: str, color_settings: Settings,
                          render_settings: cdx.RenderSettings, resolution: int,
+                         targets: TargetsConfig | None = None,
                          **overlay_flags) -> QImage:
     """Renders (rational_map, param) at `viewport`'s own center/scale but a
     CHOSEN `resolution` -- via render_map, the SAME free function every
@@ -2896,8 +2937,9 @@ def compose_export_image(rational_map: cdx.RationalMap, param: complex, viewport
     array = render_map(rational_map, param, export_viewport, render_settings, render_mode,
                        potential=color_settings.greens_potential,
                        strategy=color_settings.parameter_strategy,
-                       critical_index=color_settings.parameter_critical_index)
-    image = array_to_qimage(array, render_mode, color_settings, render_settings.max_iter)
+                       critical_index=color_settings.parameter_critical_index,
+                       targets=targets)
+    image = array_to_qimage(array, render_mode, color_settings, render_settings.max_iter, targets)
     painter = QPainter(image)
     paint_overlays(painter, export_viewport, resolution, resolution, render_mode,
                    param=param, **overlay_flags)
@@ -3307,7 +3349,7 @@ class ExportImageDialog(QDialog):
         image = compose_export_image(
             self._session.map, self._session.param, self._pane.viewport, self._pane.render_mode,
             self._session.settings, self._session.render_settings, EXPORT_PREVIEW_RESOLUTION,
-            **self.overlay_flags())
+            self._session.targets, **self.overlay_flags())
         self._preview_label.setPixmap(QPixmap.fromImage(image))
 
 
@@ -3422,6 +3464,11 @@ class SandboxWindow(QMainWindow):
         # belongs to with a plain pending_tasks-membership scan, including
         # for a STALE id no pane currently considers current.
         self._next_render_id = 0
+        # RenderTasks dispatched (a cache hit inside one still counts); tests
+        # use it, with session.RENDER_COMPUTE_COUNT, to prove a recolour
+        # rendered nothing.
+        self.render_start_count = 0
+        self.last_target_conflicts = 0
 
         # One debounce timer PER PANE -- an ambient edit (scroll/drag) on
         # one pane must not restart, or be satisfied by, a render of the
@@ -3464,6 +3511,7 @@ class SandboxWindow(QMainWindow):
         for pane, view in ((self.pane, self.image_view), (self.pane2, self.image_view2)):
             view.viewport_changed.connect(lambda p=pane: self._on_viewport_changed(p))
             view.cursor_readout_changed.connect(self._on_cursor_readout_changed)
+            view.target_fate_changed.connect(self._on_target_fate)
             view.hover_changed.connect(lambda inside, p=pane: self._on_pane_hover(p, inside))
             # No pane-capturing lambda needed here -- mousePressEvent
             # always emits pane_activated (moving focus) BEFORE a release
@@ -3628,6 +3676,11 @@ class SandboxWindow(QMainWindow):
                                             schedule_apply=self._settings_apply_timer.start)
         self._settings_apply_timer.timeout.connect(self.rendering_panel.apply_pending)
         self._settings_apply_timer.timeout.connect(self.coloring_panel.apply_pending)
+        # The Targets editor lives in the Coloring tab, in place of its
+        # ordinary fields while the focused pane is in Targets mode.
+        self.targets_panel = TargetsPanel(self.session, self._on_targets_changed,
+                                          lambda: self.session.map.name, self)
+        self.coloring_panel.set_extra(self.targets_panel)
         self.settings_panel = self.rendering_panel   # old name
         self.rendering_tab, self.coloring_tab = self.rendering_panel, self.coloring_panel
         self.settings_dock.add_tab(self.equation_tab, "Equation", "Edit f(z), its parameters; Build ▾")
@@ -4400,6 +4453,18 @@ class SandboxWindow(QMainWindow):
                 pane.render_mode, settings.parameter_strategy,
                 settings.parameter_critical_index))
         self._equalize_footers()
+        self._sync_targets_editor()
+
+    def _sync_targets_editor(self) -> None:
+        """The Coloring tab shows the Targets editor while the FOCUSED pane is
+        in Targets mode (seed field only for the parameter plane)."""
+        if not hasattr(self, "targets_panel"):
+            return
+        mode = self._focused_pane.render_mode
+        on = mode in TARGETS_MODES
+        self.coloring_panel.show_extra(on)
+        if on:
+            self.targets_panel.set_plane("parameter" if mode == "parameter_targets" else "dynamical")
 
     def _show_about_dialog(self) -> None:
         AboutDialog(self).exec()
@@ -4411,6 +4476,7 @@ class SandboxWindow(QMainWindow):
             return
         self._focused_pane = pane
         self.metadata_header.pane = pane
+        self._sync_targets_editor()
         self._refresh_header()
         self._update_status_bar()
         self._update_pane_focus_styling()
@@ -4598,6 +4664,7 @@ class SandboxWindow(QMainWindow):
         # so every panel that caches a view of the old state needs the
         # same treatment, not a partial refresh.
         self.equation_panel.refresh_from_session()
+        self.targets_panel.refresh_from_session()
         self.facts_panel.refresh()
         self._refresh_header()
         for pane in self.panes:
@@ -4660,7 +4727,7 @@ class SandboxWindow(QMainWindow):
         image = compose_export_image(self.session.map, self.session.param, pane.viewport,
                                      pane.render_mode, self.session.settings,
                                      self.session.render_settings, resolution,
-                                     **(overlay_flags or {}))
+                                     self.session.targets, **(overlay_flags or {}))
         if not image.save(path, "PNG"):
             QMessageBox.critical(self, "Export Image failed", f"could not write {path!r}")
 
@@ -5211,6 +5278,10 @@ class SandboxWindow(QMainWindow):
         settings = self.session.settings
         save_parameter_strategy(name, settings.parameter_strategy,
                                 settings.parameter_critical_index)
+        # Likewise the Targets settings, when a pane is showing them: they
+        # become the family's own preset (Presets ▾ > Family preset).
+        if any(p.render_mode in TARGETS_MODES for p in self.panes):
+            save_targets_preset(name, self.session.targets)
 
     def _on_family_renamed(self, old_name: str, new_name: str) -> None:
         rename_family_meta(old_name, new_name)
@@ -5330,7 +5401,9 @@ class SandboxWindow(QMainWindow):
                           cdx.CancelToken(), self.session.cache,
                           self.session.settings.greens_potential,
                           self.session.settings.parameter_strategy,
-                          self.session.settings.parameter_critical_index)
+                          self.session.settings.parameter_critical_index,
+                          self.session.targets)
+        self.render_start_count += 1
         # Bound methods, not lambdas: PySide resolves `self` (this window,
         # a QObject on the GUI thread) as the receiver and correctly
         # queues delivery across threads -- see RenderSignals' docstring.
@@ -5372,7 +5445,42 @@ class SandboxWindow(QMainWindow):
         pane.image_view.set_image(payload, buffer_viewport)
         self._set_render_stage(pane, None)
         self.toast.clear(TOAST_RENDER_ERROR)
+        self._report_target_conflicts(pane, payload)
         self._update_status_bar()
+
+    def _report_target_conflicts(self, pane: Pane, payload) -> None:
+        """A Targets render where two rows matched one pixel says so: the
+        first row won there."""
+        if pane.render_mode not in TARGETS_MODES:
+            return
+        n = int(getattr(payload, "conflicts", 0))
+        self.last_target_conflicts = n
+        if n:
+            self.toast.show_message(
+                f"Targets: two rows matched at {n} pixel{'s' if n != 1 else ''} -- the first "
+                "row wins there", kind="warning", key=TOAST_TARGET_CONFLICTS)
+        else:
+            self.toast.clear(TOAST_TARGET_CONFLICTS)
+
+    def recolor_targets(self) -> None:
+        """Repaints every Targets pane from its cached label image: a colour,
+        label or shading change. Never a render."""
+        for pane in self.panes:
+            if pane.render_mode in TARGETS_MODES:
+                pane.image_view.recolor()
+
+    def _on_targets_changed(self, compute: bool) -> None:
+        """The Targets panel edited session.targets. A compute change
+        (seed, values, match, tolerance) re-renders the Targets panes -- a
+        repeat of an earlier setting is a cache hit; anything else only
+        recolours."""
+        if compute:
+            for pane in self.panes:
+                if pane.render_mode in TARGETS_MODES:
+                    self._debounce_timers[pane].stop()
+                    self._start_render(pane)
+        else:
+            self.recolor_targets()
 
     def _on_render_failed(self, request_id: int, message: str) -> None:
         pane = self._pane_for_render_id(request_id)
@@ -5630,6 +5738,10 @@ class SandboxWindow(QMainWindow):
             self.pane_hint = ""
             self.toast.clear(TOAST_PANE_HINT)
             self._pane_hint_timer.stop()
+
+    def _on_target_fate(self, text: str) -> None:
+        if hasattr(self, "info_panel"):
+            self.info_panel.set_fate(text)
 
     def _on_cursor_readout_changed(self, text: str) -> None:
         self._status_cursor_text = text

@@ -129,6 +129,34 @@ def save_parameter_strategy(name: str, strategy: str | None, critical_index: int
     _write_meta(name, data)
 
 
+def stored_targets_preset(name: str):
+    """The Targets settings (app.targets.TargetsConfig) saved WITH the family,
+    or None. Built-in families' presets live in app.targets."""
+    if name in PRESET_FAMILY_NAMES:
+        return None
+    entry = _read_meta(name).get("targets_preset")
+    if entry is None:
+        return None
+    from app.targets import TargetsConfig
+    try:
+        return TargetsConfig.from_dict(entry)
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def save_targets_preset(name: str, config) -> None:
+    """Records a Targets preset with a saved family; None removes it."""
+    if name in PRESET_FAMILY_NAMES:
+        return
+    data = _read_meta(name)
+    if config is None:
+        if data.pop("targets_preset", None) is None:
+            return
+    else:
+        data["targets_preset"] = config.to_dict()
+    _write_meta(name, data)
+
+
 def thumbnail_key(name: str) -> str | None:
     return _read_meta(name).get("thumbnail_key")
 
