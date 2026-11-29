@@ -544,6 +544,14 @@ public:
     void set_name(std::string n) { name_ = std::move(n); }
     const std::string& notes() const { return notes_; }
     void set_notes(std::string n) { notes_ = std::move(n); }
+    // The form the user BUILT this map in, as the app's own one-line spec
+    // (e.g. the zeros-and-poles table, with any entries in a kept
+    // symbolic) -- opaque to the engine, empty when the map was typed or
+    // came from a preset. Serialized as a "form" line; newlines are
+    // replaced by spaces. Cleared by add_pole_at/add_zero_at, which change
+    // the map away from what the spec describes.
+    const std::string& authored_form() const { return authored_form_; }
+    void set_authored_form(std::string f);
 
     // --- term management ----------------------------------------------------
     // Throws std::invalid_argument for exponent < 0: that represents a pole
@@ -911,6 +919,7 @@ private:
 
     std::string           name_ = "untitled";
     std::string           notes_;
+    std::string           authored_form_;
     std::vector<PolyTerm> poly_;
     std::vector<PoleTerm> pole_;
 

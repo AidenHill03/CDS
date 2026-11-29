@@ -473,7 +473,14 @@ std::string fmt_linear_factor(Cplx location) {
 }
 }  // namespace
 
+void RationalMap::set_authored_form(std::string f) {
+    for (char& c : f)
+        if (c == '\n' || c == '\r') c = ' ';
+    authored_form_ = std::move(f);
+}
+
 void RationalMap::add_pole_at(Cplx location) {
+    authored_form_.clear();
     if (!pq_) {
         throw std::logic_error(
             "RationalMap::add_pole_at: only valid for a P/Q-backed map (is_pq_backed()) -- "
@@ -497,6 +504,7 @@ void RationalMap::add_pole_at(Cplx location) {
 }
 
 void RationalMap::add_zero_at(Cplx location) {
+    authored_form_.clear();
     if (!pq_) {
         throw std::logic_error(
             "RationalMap::add_zero_at: only valid for a P/Q-backed map (is_pq_backed()) -- "
@@ -1840,6 +1848,7 @@ std::string RationalMap::serialize() const {
     o.precision(17);
     o << "map " << name_ << "\n";
     if (!notes_.empty()) o << "notes " << notes_ << "\n";
+    if (!authored_form_.empty()) o << "form " << authored_form_ << "\n";
     if (pq_) {
         // "pq2": full authored-form fidelity (Stage 3) -- the ORIGINAL,
         // possibly multi-parameter source text, which parsed parameter is
@@ -1901,6 +1910,11 @@ bool RationalMap::deserialize(const std::string& text, RationalMap& out,
             std::getline(ls, n);
             if (!n.empty() && n[0] == ' ') n.erase(0, 1);
             out.set_notes(n);
+        } else if (kind == "form") {
+            std::string f;
+            std::getline(ls, f);
+            if (!f.empty() && f[0] == ' ') f.erase(0, 1);
+            out.set_authored_form(f);
         } else if (kind == "poly") {
             PolyTerm t; double re, im; int en;
             if (!(ls >> re >> im >> t.exponent >> t.param_power >> en)) {
@@ -1974,6 +1988,7 @@ bool RationalMap::deserialize(const std::string& text, RationalMap& out,
         // the "map"/"notes" lines, so carry them across explicitly.
         const std::string saved_name = out.name_;
         const std::string saved_notes = out.notes_;
+        const std::string saved_form = out.authored_form_;
         try {
             out = RationalMap::from_expression(pq2_source, active, pq2_fixed, saved_name);
         } catch (const std::invalid_argument& e) {
@@ -1981,6 +1996,7 @@ bool RationalMap::deserialize(const std::string& text, RationalMap& out,
             return false;
         }
         out.notes_ = saved_notes;
+        out.authored_form_ = saved_form;
     }
     error.clear();
     return true;

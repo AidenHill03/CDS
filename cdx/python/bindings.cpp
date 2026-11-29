@@ -26,6 +26,7 @@
 #include "cdx/expr.hpp"
 #include "cdx/analysis.hpp"
 #include "cdx/detection.hpp"
+#include "cdx/forms.hpp"
 
 #include <atomic>
 #include <memory>
@@ -271,6 +272,8 @@ PYBIND11_MODULE(cdx, m) {
         .def(py::init<std::string>(), py::arg("name"))
         .def_property("name",  &RationalMap::name,  &RationalMap::set_name)
         .def_property("notes", &RationalMap::notes, &RationalMap::set_notes)
+        .def_property("authored_form", &RationalMap::authored_form, &RationalMap::set_authored_form,
+                      "The app's one-line spec of the form this map was built in ('' if typed).")
         .def("add_poly", &RationalMap::add_poly,
              py::arg("coeff"), py::arg("exponent"), py::arg("param_power") = 0,
              py::arg("label") = std::string())
@@ -769,6 +772,58 @@ PYBIND11_MODULE(cdx, m) {
           },
           py::arg("map"), py::arg("centre"), py::arg("period"), py::arg("critical_index") = 0,
           py::arg("samples") = 128, py::arg("cancel") = nullptr);
+
+    // ---- rational forms (cdx/forms.hpp) ----------------------------------------
+    py::class_<RootCluster>(m, "RootCluster")
+        .def(py::init([](Cplx point, int multiplicity) {
+                 RootCluster r; r.point = point; r.multiplicity = multiplicity; return r;
+             }), py::arg("point"), py::arg("multiplicity") = 1)
+        .def_readwrite("point", &RootCluster::point)
+        .def_readwrite("multiplicity", &RootCluster::multiplicity)
+        .def_readwrite("spread", &RootCluster::spread)
+        .def("__repr__", [](const RootCluster& r) {
+            return "<cdx.RootCluster (" + std::to_string(r.point.real()) + "," +
+                   std::to_string(r.point.imag()) + ") x" + std::to_string(r.multiplicity) + ">";
+        });
+    py::class_<FactoredForm>(m, "FactoredForm")
+        .def(py::init<>())
+        .def_readwrite("k", &FactoredForm::k)
+        .def_readwrite("zeros", &FactoredForm::zeros)
+        .def_readwrite("poles", &FactoredForm::poles)
+        .def_readwrite("cancelled", &FactoredForm::cancelled)
+        .def_readonly("rel_tol", &FactoredForm::rel_tol)
+        .def_readwrite("N", &FactoredForm::N)
+        .def_readwrite("D", &FactoredForm::D)
+        .def("is_zero", &FactoredForm::is_zero)
+        .def("numerator_degree", &FactoredForm::numerator_degree)
+        .def("denominator_degree", &FactoredForm::denominator_degree)
+        .def("degree", &FactoredForm::degree)
+        .def("eval", &FactoredForm::eval, py::arg("z"))
+        .def("expand", [](const FactoredForm& f) {
+            std::vector<Cplx> N, D; f.expand(N, D); return py::make_tuple(N, D);
+        }, "(N, D), ascending coefficients, multiplied out exactly.");
+    py::class_<PrincipalPart>(m, "PrincipalPart")
+        .def(py::init([](Cplx pole, std::vector<Cplx> r) {
+                 PrincipalPart p; p.pole = pole; p.r = std::move(r); return p;
+             }), py::arg("pole"), py::arg("r"))
+        .def_readwrite("pole", &PrincipalPart::pole)
+        .def_readwrite("r", &PrincipalPart::r, "r[s-1] multiplies 1/(z - pole)^s")
+        .def_property_readonly("order", &PrincipalPart::order);
+    py::class_<PartialFractions>(m, "PartialFractions")
+        .def(py::init<>())
+        .def_readwrite("poly", &PartialFractions::poly)
+        .def_readwrite("parts", &PartialFractions::parts)
+        .def("eval", &PartialFractions::eval, py::arg("z"))
+        .def("expand", [](const PartialFractions& f) {
+            std::vector<Cplx> N, D; f.expand(N, D); return py::make_tuple(N, D);
+        }, "(N, D), ascending coefficients, over the common denominator.");
+    m.def("root_clusters", &root_clusters, py::arg("coeffs"), py::arg("rel_tol") = 1e-8,
+          "Distinct roots of a polynomial (ascending coefficients) with multiplicity.");
+    m.def("factor_fraction", &factor_fraction, py::arg("N"), py::arg("D"), py::arg("rel_tol") = 1e-8);
+    m.def("partial_fractions", &partial_fractions, py::arg("factored"));
+    m.def("factored_form", &factored_form, py::arg("map"), py::arg("a"), py::arg("rel_tol") = 1e-8);
+    m.def("partial_fraction_form", &partial_fraction_form, py::arg("map"), py::arg("a"),
+          py::arg("rel_tol") = 1e-8);
 
     // ---- Renderer ----------------------------------------------------------
     py::class_<Renderer>(m, "Renderer")
