@@ -25,8 +25,12 @@
 #include "cdx/renderer.hpp"
 #include "cdx/expr.hpp"
 #include "cdx/analysis.hpp"
+#include "cdx/detection.hpp"
+#include "cdx/forms.hpp"
+#include "cdx/text.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <memory>
 #include <stdexcept>
 
@@ -86,6 +90,56 @@ public:
 private:
     std::atomic<bool> flag_{false};
 };
+
+// Targets mode: a list of (value, match) pairs from Python. value is an
+// expression in a, or "inf" / "∞" (also "infinity"); match is "converges"
+// (default, also "converges to") or "lands" ("lands on").
+Expr compile_or_throw(const std::string& src, const std::string& what) {
+    Expr e;
+    std::string err;
+    if (!e.compile(src, err)) throw py::value_error(what + ": " + err);
+    return e;
+}
+
+std::string trim_lower(std::string s) {
+    while (!s.empty() && ascii_space(s.back())) s.pop_back();
+    std::size_t i = 0;
+    while (i < s.size() && ascii_space(s[i])) ++i;
+    s.erase(0, i);
+    for (char& c : s) c = ascii_lower(c);   // ASCII only: s is UTF-8 (cdx/text.hpp)
+    return s;
+}
+
+std::vector<Target> parse_targets(const std::vector<std::pair<std::string, std::string>>& rows) {
+    std::vector<Target> out;
+    out.reserve(rows.size());
+    for (std::size_t j = 0; j < rows.size(); ++j) {
+        Target t;
+        const std::string v = trim_lower(rows[j].first);
+        if (v == "inf" || v == "infinity" || v == "\u221e" || v == "+inf") {
+            t.infinity = true;
+        } else {
+            t.value = compile_or_throw(rows[j].first, "target " + std::to_string(j + 1));
+        }
+        const std::string m = trim_lower(rows[j].second);
+        if (m.empty() || m == "converges" || m == "converges to" || m == "converges_to")
+            t.match = TargetMatch::ConvergesTo;
+        else if (m == "lands" || m == "lands on" || m == "lands_on")
+            t.match = TargetMatch::LandsOn;
+        else
+            throw py::value_error("target " + std::to_string(j + 1) + ": unknown match '" +
+                                  rows[j].second + "' (converges / lands)");
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+py::tuple targets_to_python(TargetsResult&& r) {
+    py::array_t<double> l = image_to_numpy(std::move(r.labels));
+    py::array_t<double> s = image_to_numpy(std::move(r.smooth));
+    py::array_t<double> p = image_to_numpy(std::move(r.period));
+    return py::make_tuple(l, s, p, r.conflicts);
+}
 
 // The reverse of image_to_numpy, for analysis functions (wada_diagnostic,
 // extract_boundary_points) that take an Image: every render_* method hands
@@ -270,6 +324,8 @@ PYBIND11_MODULE(cdx, m) {
         .def(py::init<std::string>(), py::arg("name"))
         .def_property("name",  &RationalMap::name,  &RationalMap::set_name)
         .def_property("notes", &RationalMap::notes, &RationalMap::set_notes)
+        .def_property("authored_form", &RationalMap::authored_form, &RationalMap::set_authored_form,
+                      "The app's one-line spec of the form this map was built in ('' if typed).")
         .def("add_poly", &RationalMap::add_poly,
              py::arg("coeff"), py::arg("exponent"), py::arg("param_power") = 0,
              py::arg("label") = std::string())
@@ -301,6 +357,28 @@ PYBIND11_MODULE(cdx, m) {
              "and infinity (multiplicity |p-q|-1 when |p-q| >= 2). Total "
              "count is 2*degree(a)-2 (Riemann-Hurwitz). Infinity is "
              "complex(float('inf'), 0).")
+        .def("jet",
+             [](const RationalMap& m, Cplx z, Cplx a) {
+                 const MapJet j = m.jet(z, a);
+                 if (!j.ok) throw std::domain_error("jet: (z, a) is at a pole");
+                 py::dict d;
+                 d["f"] = j.f; d["fz"] = j.fz; d["fzz"] = j.fzz; d["fa"] = j.fa; d["fza"] = j.fza;
+                 return d;
+             },
+             py::arg("z"), py::arg("a"),
+             "dict f, fz, fzz, fa, fza: the exact local 2-jet in (z, a). Raises at a pole.")
+        .def("param_deriv", &RationalMap::param_deriv, py::arg("z"), py::arg("a"),
+             "df/da at (z, a), exact (param_power / parameter-tracking poles / P/Q "
+             "coefficients differentiated forward-mode).")
+        .def("has_parameter", &RationalMap::has_parameter)
+        .def("fraction",
+             [](const RationalMap& m, Cplx a) {
+                 std::vector<Cplx> N, D;
+                 m.fraction(a, N, D);
+                 return py::make_tuple(N, D);
+             },
+             py::arg("a"),
+             "(N, D): the map as N(z)/D(z) at a, coefficients ascending (not reduced).")
         .def("free_critical_points",
              [](const RationalMap& m, Cplx a) {
                  return m.free_critical_points(a, m.distinct_critical_points(a),
@@ -669,6 +747,136 @@ PYBIND11_MODULE(cdx, m) {
                    (t.is_cancelled() ? "True>" : "False>");
         });
 
+    // ---- detection (cdx/detection.hpp) -------------------------------------------
+    py::class_<PreimageResult>(m, "PreimageResult")
+        .def_readonly("levels", &PreimageResult::levels)
+        .def_readonly("total", &PreimageResult::total)
+        .def_readonly("capped", &PreimageResult::capped)
+        .def_readonly("cancelled", &PreimageResult::cancelled)
+        .def_readonly("max_residual", &PreimageResult::max_residual);
+    py::class_<FinderResult>(m, "FinderResult")
+        .def_readonly("converged", &FinderResult::converged)
+        .def_readonly("cancelled", &FinderResult::cancelled)
+        .def_readonly("kind", &FinderResult::kind)
+        .def_readonly("a", &FinderResult::a)
+        .def_readonly("z", &FinderResult::z)
+        .def_readonly("critical_index", &FinderResult::critical_index)
+        .def_readonly("period", &FinderResult::period)
+        .def_readonly("preperiod", &FinderResult::preperiod)
+        .def_readonly("p", &FinderResult::p)
+        .def_readonly("q", &FinderResult::q)
+        .def_readonly("multiplier", &FinderResult::multiplier)
+        .def_readonly("iterations", &FinderResult::iterations)
+        .def_readonly("residual", &FinderResult::residual)
+        .def_readonly("method", &FinderResult::method)
+        .def_readonly("message", &FinderResult::message)
+        .def_property_readonly("certainty", &FinderResult::certainty)
+        .def("__repr__", [](const FinderResult& r) {
+            return "<cdx.FinderResult " + r.kind + (r.converged ? " a=(" + std::to_string(r.a.real()) +
+                   "," + std::to_string(r.a.imag()) + ") " + r.certainty() : " failed: " + r.message) + ">";
+        });
+    auto cancel_ptr = [](std::shared_ptr<CancelToken> c) -> const std::atomic<bool>* {
+        return c ? c->ptr() : nullptr;
+    };
+    m.def("preimages",
+          [cancel_ptr](const RationalMap& map, Cplx a, Cplx w, int depth, int max_points,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return preimages(map, a, w, depth, max_points, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a"), py::arg("w"), py::arg("depth"), py::arg("max_points") = 4096,
+          py::arg("cancel") = nullptr,
+          "Level-1..depth pre-images of w (complex('inf') for infinity); see cdx/detection.hpp.");
+    m.def("choose_critical_index", &choose_critical_index, py::arg("map"), py::arg("a"),
+          py::arg("budget") = 500);
+    m.def("detected_period", &detected_period, py::arg("map"), py::arg("a"),
+          py::arg("critical_index"), py::arg("budget") = 2000);
+    m.def("find_centre",
+          [cancel_ptr](const RationalMap& map, Cplx a0, int period, int critical_index,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_centre(map, a0, period, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a0"), py::arg("period"), py::arg("critical_index") = 0,
+          py::arg("cancel") = nullptr);
+    m.def("find_bifurcation",
+          [cancel_ptr](const RationalMap& map, Cplx centre, int period, int p, int q,
+                       int critical_index, std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_bifurcation(map, centre, period, p, q, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("centre"), py::arg("period"), py::arg("p"), py::arg("q"),
+          py::arg("critical_index") = 0, py::arg("cancel") = nullptr,
+          "p = 0, q = 1: the component's root (lambda = 1).");
+    m.def("find_misiurewicz",
+          [cancel_ptr](const RationalMap& map, Cplx a0, int k, int p, int critical_index,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_misiurewicz(map, a0, k, p, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a0"), py::arg("preperiod"), py::arg("period"),
+          py::arg("critical_index") = 0, py::arg("cancel") = nullptr);
+    m.def("component_boundary",
+          [cancel_ptr](const RationalMap& map, Cplx centre, int period, int critical_index,
+                       int samples, std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return component_boundary(map, centre, period, critical_index, samples, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("centre"), py::arg("period"), py::arg("critical_index") = 0,
+          py::arg("samples") = 128, py::arg("cancel") = nullptr);
+
+    // ---- rational forms (cdx/forms.hpp) ----------------------------------------
+    py::class_<RootCluster>(m, "RootCluster")
+        .def(py::init([](Cplx point, int multiplicity) {
+                 RootCluster r; r.point = point; r.multiplicity = multiplicity; return r;
+             }), py::arg("point"), py::arg("multiplicity") = 1)
+        .def_readwrite("point", &RootCluster::point)
+        .def_readwrite("multiplicity", &RootCluster::multiplicity)
+        .def_readwrite("spread", &RootCluster::spread)
+        .def("__repr__", [](const RootCluster& r) {
+            return "<cdx.RootCluster (" + std::to_string(r.point.real()) + "," +
+                   std::to_string(r.point.imag()) + ") x" + std::to_string(r.multiplicity) + ">";
+        });
+    py::class_<FactoredForm>(m, "FactoredForm")
+        .def(py::init<>())
+        .def_readwrite("k", &FactoredForm::k)
+        .def_readwrite("zeros", &FactoredForm::zeros)
+        .def_readwrite("poles", &FactoredForm::poles)
+        .def_readwrite("cancelled", &FactoredForm::cancelled)
+        .def_readonly("rel_tol", &FactoredForm::rel_tol)
+        .def_readwrite("N", &FactoredForm::N)
+        .def_readwrite("D", &FactoredForm::D)
+        .def("is_zero", &FactoredForm::is_zero)
+        .def("numerator_degree", &FactoredForm::numerator_degree)
+        .def("denominator_degree", &FactoredForm::denominator_degree)
+        .def("degree", &FactoredForm::degree)
+        .def("eval", &FactoredForm::eval, py::arg("z"))
+        .def("expand", [](const FactoredForm& f) {
+            std::vector<Cplx> N, D; f.expand(N, D); return py::make_tuple(N, D);
+        }, "(N, D), ascending coefficients, multiplied out exactly.");
+    py::class_<PrincipalPart>(m, "PrincipalPart")
+        .def(py::init([](Cplx pole, std::vector<Cplx> r) {
+                 PrincipalPart p; p.pole = pole; p.r = std::move(r); return p;
+             }), py::arg("pole"), py::arg("r"))
+        .def_readwrite("pole", &PrincipalPart::pole)
+        .def_readwrite("r", &PrincipalPart::r, "r[s-1] multiplies 1/(z - pole)^s")
+        .def_property_readonly("order", &PrincipalPart::order);
+    py::class_<PartialFractions>(m, "PartialFractions")
+        .def(py::init<>())
+        .def_readwrite("poly", &PartialFractions::poly)
+        .def_readwrite("parts", &PartialFractions::parts)
+        .def("eval", &PartialFractions::eval, py::arg("z"))
+        .def("expand", [](const PartialFractions& f) {
+            std::vector<Cplx> N, D; f.expand(N, D); return py::make_tuple(N, D);
+        }, "(N, D), ascending coefficients, over the common denominator.");
+    m.def("root_clusters", &root_clusters, py::arg("coeffs"), py::arg("rel_tol") = 1e-8,
+          "Distinct roots of a polynomial (ascending coefficients) with multiplicity.");
+    m.def("factor_fraction", &factor_fraction, py::arg("N"), py::arg("D"), py::arg("rel_tol") = 1e-8);
+    m.def("partial_fractions", &partial_fractions, py::arg("factored"));
+    m.def("factored_form", &factored_form, py::arg("map"), py::arg("a"), py::arg("rel_tol") = 1e-8);
+    m.def("partial_fraction_form", &partial_fraction_form, py::arg("map"), py::arg("a"),
+          py::arg("rel_tol") = 1e-8);
+
     // ---- Renderer ----------------------------------------------------------
     py::class_<Renderer>(m, "Renderer")
         .def(py::init<>())
@@ -849,6 +1057,66 @@ PYBIND11_MODULE(cdx, m) {
              "the resolved free critical orbits reached different cycles. "
              "Escape-radius-free. Requires a Custom-wrapped map -- degrades to an "
              "honest all-undetermined image otherwise.")
+
+        .def("render_parameter_targets",
+             [](const Renderer& r, const std::string& seed,
+                const std::vector<std::pair<std::string, std::string>>& targets, double tol,
+                std::shared_ptr<CancelToken> cancel, const std::string& seed_kind, int seed_index) {
+                 TargetSeed sd;
+                 const std::string k = trim_lower(seed_kind);
+                 if (k == "expression" || k.empty()) {
+                     sd.kind = TargetSeed::Kind::Expression;
+                     sd.expr = compile_or_throw(seed, "seed");
+                 } else if (k == "critical_point") {
+                     sd.kind = TargetSeed::Kind::FreeCriticalPoint;
+                 } else if (k == "critical_value") {
+                     sd.kind = TargetSeed::Kind::CriticalValue;
+                 } else {
+                     throw py::value_error("seed_kind must be expression, critical_point or critical_value");
+                 }
+                 sd.index = seed_index;
+                 const std::vector<Target> ts = parse_targets(targets);
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 TargetsResult res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_parameter_targets(sd, ts, tol, cp);
+                 }
+                 return targets_to_python(std::move(res));
+             },
+             py::arg("seed") = "0", py::arg("targets"), py::arg("tol") = 1e-8,
+             py::arg("cancel") = nullptr, py::arg("seed_kind") = "expression",
+             py::arg("seed_index") = 0,
+             "Targets (fate) colouring, parameter plane. Each pixel is a parameter a; "
+             "the seed (an expression in a, or with seed_kind critical_point / "
+             "critical_value the free critical point / its image with critical_index "
+             "seed_index) is iterated max_iter steps and classified against `targets`, "
+             "a list of (value, match): value an expression in a or 'inf'/'\u221e', "
+             "match 'converges' (onto an attracting cycle with a point chordally "
+             "within tol of the value) or 'lands' (some iterate z_n, n >= 1, within "
+             "tol). Returns (labels, smooth, period, conflicts): labels the first "
+             "matching row's index, -1 = another attracting cycle, -2 = undecided; "
+             "smooth the smooth iteration count; period the settled cycle's period "
+             "(0 if none); conflicts the number of pixels where two or more rows "
+             "matched.")
+
+        .def("render_julia_targets",
+             [](const Renderer& r, const std::vector<std::pair<std::string, std::string>>& targets,
+                double tol, std::shared_ptr<CancelToken> cancel) {
+                 const std::vector<Target> ts = parse_targets(targets);
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 TargetsResult res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_julia_targets(ts, tol, cp);
+                 }
+                 return targets_to_python(std::move(res));
+             },
+             py::arg("targets"), py::arg("tol") = 1e-8, py::arg("cancel") = nullptr,
+             "Targets (fate) colouring, dynamical plane: the seed is the pixel z, the "
+             "targets are evaluated once at the bound parameter. Same targets format "
+             "and return value as render_parameter_targets. A composed map has no "
+             "compiled form: every pixel is undecided (-2).")
 
         .def("render_basin",
              [](const Renderer& r, const std::vector<Cycle>& cycles,

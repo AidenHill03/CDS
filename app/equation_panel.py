@@ -58,18 +58,21 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QPoint
+from PySide6.QtCore import QEvent, QPoint, QTimer
 from PySide6.QtWidgets import (QAbstractScrollArea, QButtonGroup, QComboBox, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget)
+                               QLabel, QLineEdit, QMenu, QPushButton, QRadioButton, QVBoxLayout,
+                               QWidget)
 
 import cdx
-from app import controls, theme
+from app import controls, forms, theme
 from app.complex_field import ComplexField
 from app.mathdisplay import FormulaView, LivePreview
+from app.widgets import Segment, SegmentedControl
 
 PREVIEW_PX = 18         # the live preview's base size (full-size typesetting)
 PREVIEW_DEBOUNCE_MS = 150
 PREVIEW_BOTTOM_SLACK = 12   # px kept under the preview inside the visible area
+FORM_REFRESH_MS = 60      # a held arrow key moves a many times a second
 
 
 class EquationPanel(QWidget):
@@ -108,13 +111,31 @@ class EquationPanel(QWidget):
         eq_row.addWidget(self._formula_edit, 1)
         # Build ▾: maps from classical polynomials (app/build_popover.py).
         self._build_button = QPushButton("Build ▾")
-        self._build_button.setToolTip("Build a map from a classical polynomial "
-                                       "(Newton, Halley, ... on Hermite, Legendre, ...)")
-        self._build_button.clicked.connect(self.open_builder)
+        self._build_button.setToolTip("Build a map: from a classical polynomial (Newton, Halley, ... "
+                                       "on Hermite, Legendre, ...), from zeros & poles, or from "
+                                       "poles & residues")
+        self._build_menu = QMenu(self._build_button)
+        self._build_menu.addAction("From a classical polynomial…", self.open_builder)
+        self._build_menu.addAction("From zeros & poles…", self.open_zeros_poles_builder)
+        self._build_menu.addAction("From poles & residues…", self.open_poles_residues_builder)
+        self._build_button.clicked.connect(self._show_build_menu)
         eq_row.addWidget(self._build_button)
+        # The form picker (Expression | Factored | Partial fractions), on
+        # the f(z) row so it costs the dock no height.
+        self._form_picker = SegmentedControl(
+            [Segment(f, forms.FORM_LABELS[f], tip) for f, tip in (
+                ("expression", "The formula as typed"),
+                ("factored", "k · ∏ (z − ζ)^m / ∏ (z − π)^n: zeros and poles with multiplicity"),
+                ("partial", "P(z) + Σ r/(z − π)^s: polynomial part and principal parts"))],
+            self, accessible_name="Form")
+        self._form_picker.set_current("expression")
+        self._form_picker.selected.connect(self.set_form)
+        eq_row.addWidget(self._form_picker)
         left.addLayout(eq_row)
         self._builder = None
+        self._form_builders: dict[str, QWidget] = {}
         self._save_family: Callable[[str], str | None] | None = None
+
 
         # Live typeset preview of what is being typed (debounced). On a parse
         # error the last good preview stays, greyed, and the error shows below.
@@ -125,6 +146,33 @@ class EquationPanel(QWidget):
         self._preview = FormulaView(compact=False, fit=True, px=PREVIEW_PX)
         self._preview.setAccessibleName("Formula preview")
         left.addWidget(self._preview)
+        # The factored / partial-fraction display (app.forms), in the
+        # preview's place when that form is picked.
+        self._form_view = FormulaView(compact=False, fit=True, px=PREVIEW_PX)
+        self._form_view.setAccessibleName("Formula in the chosen form")
+        self._form_view.hide()
+        left.addWidget(self._form_view)
+        # "at a = …" (the numbers of a computed form are for this a) and any
+        # cancellation note, on one caption line under the form.
+        form_caps = QHBoxLayout()
+        form_caps.setSpacing(12)
+        self._form_at = QLabel(self)
+        self._form_at.setProperty("role", "caption")
+        self._form_at.setToolTip("Zeros, poles and residues move with a: these numbers are for this a")
+        self._form_at.hide()
+        form_caps.addWidget(self._form_at)
+        self._form_note = QLabel(self)
+        self._form_note.setProperty("role", "caption")
+        self._form_note.setWordWrap(True)
+        self._form_note.hide()
+        form_caps.addWidget(self._form_note, 1)
+        left.addLayout(form_caps)
+        self._form = "expression"
+        self._form_display: forms.FormDisplay | None = None
+        self._form_timer = QTimer(self)
+        self._form_timer.setSingleShot(True)
+        self._form_timer.setInterval(FORM_REFRESH_MS)
+        self._form_timer.timeout.connect(self.refresh_forms)
         self._eq_row = eq_row
         self._left = left
         self._watched_area: QWidget | None = None
@@ -218,6 +266,127 @@ class EquationPanel(QWidget):
     def build_button(self) -> QPushButton:
         return self._build_button
 
+    def build_menu(self) -> QMenu:
+        return self._build_menu
+
+    def _show_build_menu(self) -> None:
+        self._build_menu.popup(self._build_button.mapToGlobal(QPoint(0, self._build_button.height())))
+
+    def form_builder(self, form: str):
+        """The "From zeros & poles…" (form "factored") or "From poles &
+        residues…" ("partial") dialog, created on first use."""
+        if form not in self._form_builders:
+            from app.form_builders import PolesResiduesBuilder, ZerosPolesBuilder
+            cls = ZerosPolesBuilder if form == "factored" else PolesResiduesBuilder
+            dlg = cls(self.apply_spec, self._save_spec if self._save_family is not None else None,
+                      self.window())
+            self._form_builders[form] = dlg
+        return self._form_builders[form]
+
+    def _open_form_builder(self, form: str) -> None:
+        dlg = self.form_builder(form)
+        dlg.save_button.setVisible(self._save_family is not None)
+        dlg._on_save = self._save_spec if self._save_family is not None else None
+        dlg.fill_from_map(self.session.map, self.session.param)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def open_zeros_poles_builder(self) -> None:
+        self._open_form_builder("factored")
+
+    def open_poles_residues_builder(self) -> None:
+        self._open_form_builder("partial")
+
+    def apply_spec(self, spec) -> bool:
+        """Applies a built form: its expression goes in the f(z) field (as
+        Return would), the map remembers the spec, and the Equation tab
+        shows it in that form. True if the map was replaced."""
+        try:
+            text = spec.expression()
+        except forms.FormError as e:
+            self._error_label.setText(str(e))
+            return False
+        if not self.apply_expression(text):
+            return False
+        self.session.map.authored_form = spec.to_json()
+        self._form = spec.form
+        self._form_picker.set_current(spec.form)
+        self.refresh_forms()
+        return True
+
+    def _save_spec(self, spec, name: str) -> bool:
+        if self._save_family is None or not self.apply_spec(spec):
+            return False
+        return self._save_family(name) is not None
+
+    # ---- the form picker ---------------------------------------------------------------------
+    def form(self) -> str:
+        return self._form
+
+    def form_picker(self) -> SegmentedControl:
+        return self._form_picker
+
+    def form_view(self) -> FormulaView:
+        """The factored / partial-fraction display (for tests and snapshots)."""
+        return self._form_view
+
+    def form_display(self) -> "forms.FormDisplay | None":
+        return self._form_display
+
+    def form_at_text(self) -> str:
+        return self._form_at.text() if self._form_at.isVisibleTo(self) else ""
+
+    def form_note_text(self) -> str:
+        return self._form_note.text() if self._form_note.isVisibleTo(self) else ""
+
+    def set_form(self, form: str) -> None:
+        if form not in forms.FORMS:
+            return
+        self._form = form
+        self._form_picker.set_current(form)
+        self.refresh_forms()
+
+    def schedule_form_refresh(self) -> None:
+        """The parameter moved: recompute a form shown at a (debounced)."""
+        if self._form != "expression":
+            self._form_timer.start()
+
+    def refresh_forms(self) -> None:
+        self._form_timer.stop()
+        expression = self._form == "expression"
+        self._preview.setVisible(expression)
+        self._form_view.setVisible(not expression)
+        if expression:
+            self._form_display = None
+            self._form_at.hide()
+            self._form_note.hide()
+            self._update_preview_room()
+            return
+        try:
+            d = forms.form_display(self.session.map, self.session.param, self._form)
+        except (ValueError, RuntimeError, forms.FormError) as e:
+            d = forms.FormDisplay(self._form, None, "", "", "", "", f"Not available: {e}")
+        self._form_display = d
+        if d.node is not None:
+            self._form_view.set_node(d.node, d.key, d.full_source)
+        else:
+            self._form_view.set_source("")
+        caption = d.caption
+        if d.total > d.shown:
+            caption = f"All {d.total}:\n{caption}"
+        self._form_view.set_caption(caption)
+        at = d.at_a
+        if d.symbolic:
+            at = "as built"
+        elif self.session.map.authored_form and d.at_a:
+            at = f"{d.at_a} · computed from the form it was built in"
+        self._form_at.setText(at)
+        self._form_at.setVisible(bool(at))
+        self._form_note.setText(d.note)
+        self._form_note.setVisible(bool(d.note))
+        self._update_preview_room()
+
     def apply_expression(self, text: str) -> bool:
         """Puts `text` in the f(z) field and applies it (as Return would).
         True if the map was replaced."""
@@ -264,9 +433,10 @@ class EquationPanel(QWidget):
         offset = self.mapTo(area, QPoint(0, 0)).y() if area is not self else 0
         room = (area.height() - max(0, offset) - self._eq_row.sizeHint().height()
                 - self._left.spacing() - PREVIEW_BOTTOM_SLACK)
-        natural = self._preview.sizeHint().height()
-        one_line = self._preview.one_line_height()
-        self._preview.setMinimumHeight(max(one_line, min(natural, room)))
+        for view in (self._preview, self._form_view):
+            natural = view.sizeHint().height()
+            one_line = view.one_line_height()
+            view.setMinimumHeight(max(one_line, min(natural, room)))
 
     def minimum_height_with_preview(self) -> int:
         """The height (from this panel's top) that shows the f(z) row and a
@@ -399,6 +569,13 @@ class EquationPanel(QWidget):
             self._set_warnings([])
         self._undo_button.setEnabled(bool(self._undo_stack))
         self._redo_button.setEnabled(bool(self._redo_stack))
+        # A map built in a form opens in that form; otherwise the picker
+        # stays where the user put it.
+        built = forms.default_form(self.session.map)
+        if built != "expression":
+            self._form = built
+            self._form_picker.set_current(built)
+        self.refresh_forms()
 
     def _rebuild_param_ui(self, active: str, fixed: dict[str, complex]) -> None:
         self._active_combo.blockSignals(True)

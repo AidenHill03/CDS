@@ -30,6 +30,7 @@ class InfoPanel(QTextBrowser):
         self._this_map: list[tuple[str, str]] = []
         self._map_formula = ""
         self._formula_image = None
+        self._fate = ""
         self.setContentsMargins(0, 0, 0, 0)
         self.document().setDocumentMargin(14)
         self.refresh()
@@ -45,6 +46,16 @@ class InfoPanel(QTextBrowser):
         if rows != self._this_map:
             self._this_map = rows
             self.refresh()
+
+    def set_fate(self, text: str) -> None:
+        """The Targets fate chip: where the pixel under the cursor goes
+        ("→ 1", "→ ∞", "other: 2-cycle", "undecided"); "" hides it."""
+        if text != self._fate:
+            self._fate = text
+            self.refresh()
+
+    def fate_text(self) -> str:
+        return self._fate
 
     def set_map_formula(self, formula: str) -> None:
         """The current map's formula, typeset (compact) at the top of "This
@@ -78,6 +89,10 @@ class InfoPanel(QTextBrowser):
     def refresh(self) -> None:
         scroll = self.verticalScrollBar().value()
         doc = controls.info_html(self._extra, self._platform)
+        if self._fate:
+            doc = (f'<p><b>Under the cursor</b>&nbsp;&nbsp;<span style="background:'
+                   f'{theme.color("raised").name()}; padding:2px 6px;">&nbsp;{html.escape(self._fate)}'
+                   f'&nbsp;</span></p>\n') + doc
         if self._this_map:
             cells = "".join(f"<tr><td>{html.escape(k)}</td><td>&nbsp;&nbsp;{html.escape(v)}</td></tr>"
                             for k, v in self._this_map)

@@ -32,11 +32,12 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-                               QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog,
+                               QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from . import construction, scoring
+from . import construction, prescribed, scoring
 from app import theme
 from app.controls import PANELS, ControlEntry, MouseBinding
 
@@ -49,6 +50,10 @@ APPROXIMATION_CONTROLS = (
                  "Open image… picks a target; Build constructs a map (Cancel stops it); Score "
                  "compares it with the target; Save report / Save images export the results. "
                  "The Target, Basins, Certified and Report sub-tabs show each stage.", _TAB),
+    ControlEntry("approx.fixed_points", PANELS,
+                 "Fixed points: prescribe r(p) = p, optionally with r'(p) = lambda. Pick on image "
+                 "adds p where you click the Target view. Repelling fixed points on region "
+                 "boundaries are the natural use.", _TAB),
     ControlEntry("approx.wheel_zoom", PANELS, "Basins view: zoom in/out at the cursor (fixed steps)",
                  _TAB, MouseBinding("wheel")),
     ControlEntry("approx.double_click_reset", PANELS, "Basins view: reset to the full view", _TAB,
@@ -90,6 +95,7 @@ class ImageCanvas(QWidget):
     zoom_requested = Signal(object, float)   # (complex point, zoom factor)
     reset_requested = Signal()
     hovered = Signal(object)                 # complex point
+    clicked = Signal(object)                 # complex point (left button)
 
     def __init__(self, parent=None, interactive=False):
         super().__init__(parent)
@@ -97,6 +103,7 @@ class ImageCanvas(QWidget):
         self._extent = None
         self._message = ""
         self._interactive = interactive
+        self._marks = []                     # (complex point, label) drawn as rings
         self.setMouseTracking(True)
         self.setMinimumSize(240, 240)
 
@@ -107,6 +114,19 @@ class ImageCanvas(QWidget):
     def set_message(self, text):
         self._message = text
         self.update()
+
+    def set_marks(self, marks):
+        """[(z, label), ...]: the prescribed fixed points, drawn as numbered rings."""
+        self._marks = list(marks)
+        self.update()
+
+    def widget_point(self, z):
+        rect = self._target_rect()
+        if rect is None or self._extent is None:
+            return None
+        x0, x1, y0, y1 = self._extent
+        return QPointF(rect.left() + (z.real - x0) / (x1 - x0) * rect.width(),
+                       rect.top() + (y1 - z.imag) / (y1 - y0) * rect.height())
 
     def _target_rect(self):
         if self._image is None:
@@ -132,6 +152,18 @@ class ImageCanvas(QWidget):
         if rect is not None:
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
             p.drawImage(rect, self._image)
+        if self._marks and rect is not None:
+            from PySide6.QtGui import QPen
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            for z, label in self._marks:
+                pt = self.widget_point(z)
+                if pt is None:
+                    continue
+                p.setPen(QPen(theme.color("bg"), 3.0))
+                p.drawEllipse(pt, 6, 6)
+                p.setPen(QPen(theme.color("text"), 1.6))
+                p.drawEllipse(pt, 6, 6)
+                p.drawText(pt + QPointF(8, -6), str(label))
         if self._message:
             # Empty states and progress notes: one centered line, muted.
             p.setPen(theme.color("muted"))
@@ -147,6 +179,13 @@ class ImageCanvas(QWidget):
             return
         factor = 1.25 if event.angleDelta().y() > 0 else 0.8
         self.zoom_requested.emit(z, factor)
+
+    def mousePressEvent(self, event):   # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            z = self.plane_point(event.position().toPoint())
+            if z is not None:
+                self.clicked.emit(z)
+        super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):   # noqa: N802
         if self._interactive:
@@ -181,11 +220,45 @@ class _Job(QRunnable):
             self.signals.finished.emit(self.job_id, result)
         except construction.Cancelled:
             self.signals.failed.emit(self.job_id, "Cancelled.")
+        except prescribed.ConstraintError as exc:   # the user's input, not a bug: no traceback
+            self.signals.failed.emit(self.job_id, f"Fixed points refused: {exc}.")
         except Exception as exc:   # surfaced in the panel, never swallowed
             self.signals.failed.emit(self.job_id, f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
 
 
 # ---------------------------------------------------------------------------
+
+def parse_complex(text):
+    """'0.6+0.01i', '-2', '3i' -> complex; '' -> None. Polar: '3@45' or '3∠45'
+    (|lambda| and arg in degrees). Raises ValueError."""
+    t = text.strip().replace(" ", "").replace("−", "-")
+    if not t:
+        return None
+    for sep in ("∠", "@"):
+        if sep in t:
+            mag, ang = t.split(sep, 1)
+            ang = ang.rstrip("°")
+            return complex(float(mag) * np.exp(1j * np.deg2rad(float(ang))))
+    t = t.replace("i", "j")
+    if t.endswith("j") and (t[:-1] in ("", "+", "-") or t[-2] in "+-"):
+        t = t[:-1] + "1j"
+    return complex(t)
+
+
+def format_complex(z, digits=6):
+    z = complex(z)
+    re_, im_ = z.real, z.imag
+    if im_ == 0:
+        return f"{re_:.{digits}g}"
+    if re_ == 0:
+        return f"{im_:.{digits}g}i"
+    return f"{re_:.{digits}g}{'+' if im_ >= 0 else '-'}{abs(im_):.{digits}g}i"
+
+
+FP_COLUMNS = ["Use", "p", "λ (optional)", "|r(p) − p|", "r′(p)", "type", "basin", "corr."]
+FP_HINT = ("Repelling fixed points on region boundaries are the natural use. |λ| < 1 inside a "
+           "region adds an extra attractor in that basin. λ: a+bi, or polar |λ|@degrees.")
+
 
 class ApproximationPanel(QWidget):
     """The Approximation tab."""
@@ -273,6 +346,45 @@ class ApproximationPanel(QWidget):
         f.addRow(buttons)
         col.addWidget(opts)
 
+        fpg = QGroupBox("Fixed points", controls)
+        fv = QVBoxLayout(fpg)
+        self.fp_table = QTableWidget(0, len(FP_COLUMNS), fpg)
+        self.fp_table.setHorizontalHeaderLabels(FP_COLUMNS)
+        self.fp_table.horizontalHeaderItem(7).setToolTip(
+            "|w − S(p)|: how far S(p) had to move to reach the chosen pre-image branch")
+        self.fp_table.setAccessibleName("Prescribed fixed points")
+        self.fp_table.verticalHeader().setVisible(False)
+        self.fp_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.fp_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.fp_table.setMinimumHeight(150)
+        # Wide enough for the results (|r(p) - p|, r'(p), type, basin,
+        # correction) without a horizontal scroll at the usual window size.
+        self.fp_table.setMinimumWidth(560)
+        self.fp_table.itemChanged.connect(self._on_fp_edited)
+        fv.addWidget(self.fp_table)
+        row = QHBoxLayout()
+        self.fp_add_button = QPushButton("Add", fpg)
+        self.fp_add_button.clicked.connect(lambda: self.add_fixed_point(0j))
+        self.fp_remove_button = QPushButton("Remove", fpg)
+        self.fp_remove_button.clicked.connect(self.remove_fixed_point)
+        self.fp_pick_button = QPushButton("Pick on image", fpg)
+        self.fp_pick_button.setCheckable(True)
+        self.fp_pick_button.setToolTip("Click the Target view to add a fixed point there")
+        self.fp_pick_button.toggled.connect(self._on_pick_toggled)
+        for b in (self.fp_add_button, self.fp_remove_button, self.fp_pick_button):
+            row.addWidget(b)
+        row.addStretch(1)
+        fv.addLayout(row)
+        self.fp_hint = QLabel(FP_HINT, fpg)
+        self.fp_hint.setWordWrap(True)
+        self.fp_hint.setProperty("role", "caption")
+        fv.addWidget(self.fp_hint)
+        self.fp_outcome = QLabel("", fpg)
+        self.fp_outcome.setWordWrap(True)
+        self.fp_outcome.hide()
+        fv.addWidget(self.fp_outcome)
+        col.addWidget(fpg)
+
         sc = QGroupBox("Score against the target", controls)
         f = QFormLayout(sc)
         self.resolutions_edit = QLineEdit("256, 512", sc)
@@ -315,6 +427,7 @@ class ApproximationPanel(QWidget):
         self.basin_canvas.zoom_requested.connect(self._on_zoom)
         self.basin_canvas.reset_requested.connect(self._on_reset_view)
         self.basin_canvas.hovered.connect(self._on_hover)
+        self.target_canvas.clicked.connect(self._on_target_clicked)
         # Empty states: one centered line each (the Info tab lists the
         # canvas gestures -- see APPROXIMATION_CONTROLS).
         self.target_canvas.set_message(EMPTY_TARGET)
@@ -332,6 +445,7 @@ class ApproximationPanel(QWidget):
         split.addWidget(controls)
         split.addWidget(right)
         split.setStretchFactor(1, 1)
+        split.setSizes([620, 820])
         outer = QHBoxLayout(self)
         outer.addWidget(split)
 
@@ -444,6 +558,9 @@ class ApproximationPanel(QWidget):
             if len(vals) % 3:
                 raise ValueError("Boundary color needs R,G,B triples, e.g. 255,255,255.")
             opts["boundary_colors"] = np.array(vals, float).reshape(-1, 3)
+        fps = self.fixed_points()
+        if fps:
+            opts["fixed_points"] = fps
         return opts
 
     def build(self):
@@ -477,12 +594,134 @@ class ApproximationPanel(QWidget):
         else:
             self.certified_canvas.set_message("Certification was off for this build.")
         self.report_text.setPlainText(construction.report(info))
+        self._show_fixed_point_results(info.get("prescribed"))
         dyn = info["dynamics"]
         self.status_label.setText(f"deg r = {dyn['degree']['r']:.4g}. Fatou set = the "
                                   f"{dyn['degree']['F']} basins: {dyn['fatou_verdict']}.")
         self._view = None
         self._start_basin_render()
         self.views.setCurrentWidget(self.basin_canvas)
+
+    # ---- prescribed fixed points ----------------------------------------------------
+    def add_fixed_point(self, p, lam=None, use=True):
+        t = self.fp_table
+        t.blockSignals(True)
+        r = t.rowCount()
+        t.insertRow(r)
+        chk = QTableWidgetItem()
+        chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        chk.setCheckState(Qt.CheckState.Checked if use else Qt.CheckState.Unchecked)
+        t.setItem(r, 0, chk)
+        t.setItem(r, 1, QTableWidgetItem(format_complex(p, 10)))
+        t.setItem(r, 2, QTableWidgetItem("" if lam is None else format_complex(lam, 10)))
+        for c in range(3, len(FP_COLUMNS)):
+            item = QTableWidgetItem("")
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            t.setItem(r, c, item)
+        t.blockSignals(False)
+        self._refresh_marks()
+        return r
+
+    def remove_fixed_point(self):
+        r = self.fp_table.currentRow()
+        if r < 0:
+            r = self.fp_table.rowCount() - 1
+        if r >= 0:
+            self.fp_table.removeRow(r)
+            self._refresh_marks()
+
+    def _rows(self):
+        """[(row, use, p text, lambda text)] for every table row."""
+        t = self.fp_table
+        out = []
+        for r in range(t.rowCount()):
+            use = t.item(r, 0).checkState() == Qt.CheckState.Checked
+            out.append((r, use, t.item(r, 1).text(), t.item(r, 2).text()))
+        return out
+
+    def fixed_points(self):
+        """[(p, lambda or None)] of the rows in use. Raises ValueError naming the row."""
+        out = []
+        for r, use, ptxt, ltxt in self._rows():
+            if not use:
+                continue
+            try:
+                p = parse_complex(ptxt)
+                lam = parse_complex(ltxt)
+            except ValueError:
+                raise ValueError(f"Fixed point {r + 1}: not a number (p = {ptxt!r}, λ = {ltxt!r}).") from None
+            if p is None:
+                raise ValueError(f"Fixed point {r + 1}: p is empty.")
+            out.append((p, lam))
+        return out
+
+    def _on_fp_edited(self, item):
+        if item.column() in (0, 1, 2):
+            self._clear_fixed_point_results(item.row())
+            self._refresh_marks()
+
+    def _clear_fixed_point_results(self, row):
+        self.fp_table.blockSignals(True)
+        for c in range(3, len(FP_COLUMNS)):
+            self.fp_table.item(row, c).setText("")
+        self.fp_table.blockSignals(False)
+        self.fp_outcome.hide()
+
+    def _refresh_marks(self):
+        marks = []
+        for r, use, ptxt, _ in self._rows():
+            try:
+                p = parse_complex(ptxt)
+            except ValueError:
+                continue
+            if use and p is not None:
+                marks.append((p, r + 1))
+        self.target_canvas.set_marks(marks)
+        self.basin_canvas.set_marks(marks)
+
+    def _on_pick_toggled(self, on):
+        if on:
+            self.views.setCurrentWidget(self.target_canvas)
+            self.target_canvas.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.target_canvas.unsetCursor()
+
+    def _on_target_clicked(self, z):
+        if self.fp_pick_button.isChecked():
+            self.add_fixed_point(z)
+
+    def _show_fixed_point_results(self, pr):
+        t = self.fp_table
+        if pr is None:
+            for r in range(t.rowCount()):
+                self._clear_fixed_point_results(r)
+            return
+        used = [r for r, use, _, _ in self._rows() if use]
+        t.blockSignals(True)
+        for r, row in zip(used, pr["rows"]):
+            cells = [f"{row['r_minus_p']:.1e}", format_complex(row["r_prime"], 4), row["kind"], row["basin"],
+                     f"{row['correction']:.2e}"]
+            for c, text in enumerate(cells, 3):
+                t.item(r, c).setText(text)
+                tip = row["warning"] if row["warning"] else ""
+                if c == 6:
+                    tip = (f"target region {row['region']}" if row["region"] else "") + \
+                          (f"; certified cell of basin {row['certified_cell']}" if row["certified_cell"] else "") + \
+                          (f"\n{tip}" if tip else "")
+                if c == 4 and row["lam"] is not None:
+                    tip = f"asked {format_complex(row['lam'], 10)}; error {row['lam_error']:.1e}" + \
+                          (f"\n{tip}" if tip else "")
+                t.item(r, c).setToolTip(tip)
+            if row["warning"]:
+                t.item(r, 5).setText(f"{row['kind']} ⚠")
+        t.blockSignals(False)
+        ok = pr["outcome"] == "still certified" and pr.get("all_met", True)
+        self.fp_outcome.setText(("Still certified. " if ok else "") + pr["message"][0].upper() + pr["message"][1:]
+                                + f"  (sup |δS| = {pr['sup_delta_S']:.2e})")
+        self.fp_outcome.setProperty("role", "caption" if ok else "error")
+        self.fp_outcome.style().unpolish(self.fp_outcome)
+        self.fp_outcome.style().polish(self.fp_outcome)
+        self.fp_outcome.show()
 
     # ---- basin view ---------------------------------------------------------------
     def _current_viewport(self):

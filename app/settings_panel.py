@@ -225,6 +225,7 @@ class SettingsPanel(QWidget):
                 flow.addWidget(self._build_group(group_title if i == 0 else "", chunk,
                                                  group_title))
         outer.addWidget(columns)
+        self._outer, self._columns = outer, columns
 
         if any(n in self._widgets for n in ("resolution", "max_iter")):
             self._slow_render_label = QLabel()
@@ -232,6 +233,22 @@ class SettingsPanel(QWidget):
             self._slow_render_label.setProperty("role", "caption")
             outer.addWidget(self._slow_render_label)
         outer.addStretch(1)
+
+    def set_extra(self, widget: QWidget) -> None:
+        """A mode-specific editor shown ABOVE the fields (the Coloring tab
+        holds the Targets editor this way); hidden until show_extra(True)."""
+        self._extra = widget
+        widget.setParent(self)
+        self._outer.insertWidget(0, widget)
+        widget.hide()
+
+    def show_extra(self, on: bool) -> None:
+        """Shows the extra editor in place of the ordinary fields, or back."""
+        extra = getattr(self, "_extra", None)
+        if extra is None:
+            return
+        extra.setVisible(on)
+        self._columns.setVisible(not on)
 
     def _build_group(self, title: str, field_names: list[str], group: str = "") -> QWidget:
         column = QWidget(self)

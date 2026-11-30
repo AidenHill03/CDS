@@ -23,6 +23,7 @@
 #pragma once
 
 #include "cdx/composed.hpp"
+#include "cdx/expr.hpp"
 #include "cdx/rational.hpp"
 
 #include <atomic>
@@ -353,6 +354,61 @@ struct Image {
 //     d(z,inf) = 2 / sqrt(1+|z|^2)
 // -----------------------------------------------------------------------------
 double chordal_distance(double zr, double zi, double wr, double wi);
+
+// -----------------------------------------------------------------------------
+// Target ("fate") colouring: iterate a seed, then report WHICH of a
+// caller-chosen ordered list of targets the orbit reaches (see
+// Renderer::render_parameter_targets / render_julia_targets).
+// -----------------------------------------------------------------------------
+enum class TargetMatch {
+    // The orbit settles onto an attracting cycle (critical_orbits.hpp's
+    // Brent detection + Newton refinement + multiplier test) and SOME point
+    // of that cycle is chordally within tol of t(a). Infinity matches when
+    // the orbit escapes (certified radius for a polynomial, chordal arrival
+    // at an attracting infinity otherwise). A non-attracting t(a) can never
+    // match this way.
+    ConvergesTo,
+    // Some iterate z_n, 1 <= n <= max_iter, is chordally within tol of t(a),
+    // attracting or not (pre-periodic landing, Misiurewicz-type questions).
+    // z_0 is not tested: a fixed target the seed starts on is still caught
+    // at n = 1, and the seed itself landing "on itself" would say nothing.
+    // In floating point this is only meaningful on the measure-zero landing
+    // set plus a tolerance halo.
+    LandsOn,
+};
+
+struct Target {
+    Expr        value;              // in a (z is bound to 0); ignored when infinity
+    bool        infinity = false;
+    TargetMatch match = TargetMatch::ConvergesTo;
+};
+
+// Parameter-plane seed: an expression in a, or a free critical point (or its
+// image) by critical_index -- the same labelling as `parameter`'s PerCritical
+// and RationalMap::critical_point_labels.
+struct TargetSeed {
+    enum class Kind { Expression, FreeCriticalPoint, CriticalValue };
+    Kind kind = Kind::Expression;
+    Expr expr;                      // Kind::Expression, in a (z bound to 0)
+    int  index = 0;                 // the other two kinds
+};
+
+// Per-pixel result. labels: target index (first matching row wins), -1 =
+// settled onto an attracting cycle that matches no target ("other"), -2 =
+// undecided within max_iter (neutral, parabolic, Siegel, slow, pole, NaN).
+// smooth: the smooth iteration count (critical_orbits' nu for a convergence
+// match or an "other" cycle; the landing step n for a lands-on match; 0 when
+// undecided). period: the attracting cycle's period (1 for infinity) when
+// the orbit settled, else 0 -- whatever the label. conflicts: pixels where
+// two or more rows matched.
+struct TargetsResult {
+    Image     labels, smooth, period;
+    long long conflicts = 0;
+};
+
+// Labels for TargetsResult::labels.
+constexpr int kTargetOther     = -1;
+constexpr int kTargetUndecided = -2;
 
 // -----------------------------------------------------------------------------
 // The renderer.
@@ -812,6 +868,26 @@ public:
     Image render_parameter_greens(const std::atomic<bool>* cancel = nullptr,
                                   GreensPotential potential = GreensPotential::Pragmatic,
                                   Image* exact = nullptr) const;
+
+    // Target ("fate") colouring, parameter plane: each pixel is a parameter
+    // a; the seed (TargetSeed) and every target value are evaluated ONCE per
+    // pixel, then the seed's orbit is followed for settings().max_iter steps
+    // and classified against `targets` (see TargetMatch for the two rules).
+    // `tol` is the CHORDAL match tolerance (default 1e-8): chordal so that
+    // infinity is a target like any other. settings().tol keeps its meaning
+    // as the smooth value's "arrived" threshold. A composed map has no free
+    // parameter: every pixel undecided.
+    TargetsResult render_parameter_targets(const TargetSeed& seed, const std::vector<Target>& targets,
+                                           double tol = 1e-8,
+                                           const std::atomic<bool>* cancel = nullptr) const;
+
+    // Dynamical plane: the seed is the pixel z, the map is the bound one, and
+    // every target is evaluated once per frame at the bound parameter.
+    // Needs a RationalMap behind the map (Custom or a built-in); a composed
+    // map has no compiled form for the cycle tracker, so every pixel is
+    // undecided.
+    TargetsResult render_julia_targets(const std::vector<Target>& targets, double tol = 1e-8,
+                                       const std::atomic<bool>* cancel = nullptr) const;
 
     // Deepest zoom the double-precision grid can still resolve: below this
     // half-width, neighbouring pixels round to the same double and the image

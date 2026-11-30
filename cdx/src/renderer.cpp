@@ -2285,4 +2285,229 @@ Image Renderer::render_greens(const std::atomic<bool>* cancel, const std::vector
     return render_greens_rational(cycles, potential, exact, cancel);
 }
 
+// =============================================================================
+// Target ("fate") colouring -- see TargetMatch / render_parameter_targets in
+// renderer.hpp.
+// =============================================================================
+namespace {
+
+const Cplx kInfPoint(std::numeric_limits<double>::infinity(), 0.0);
+
+// One pixel's classification. `tv` holds every target's value at this pixel
+// (NaN = could not be evaluated: that row never matches); `land_idx` the rows
+// matched by landing, in order, with `land_pts` their values.
+struct TargetPixel {
+    int    label = kTargetUndecided;
+    double smooth = 0.0;
+    int    period = 0;
+    bool   conflict = false;
+};
+
+struct TargetScratch {
+    std::vector<Cplx> tv, land_pts;
+    std::vector<int>  land_idx, first_hit;
+};
+
+bool cplx_nan(Cplx z) { return z.real() != z.real() || z.imag() != z.imag(); }
+
+// Evaluates every target at parameter a into s.tv, and gathers the lands-on
+// rows (skipping NaN values) into s.land_idx / s.land_pts.
+void eval_targets(const std::vector<Target>& targets, Cplx a, std::vector<Cplx>& expr_stack,
+                  TargetScratch& s) {
+    s.tv.resize(targets.size());
+    s.land_idx.clear();
+    s.land_pts.clear();
+    for (std::size_t j = 0; j < targets.size(); ++j) {
+        const Target& t = targets[j];
+        Cplx v = kInfPoint;
+        if (!t.infinity) {
+            if (!t.value.valid()) {
+                v = Cplx(std::nan(""), 0.0);
+            } else {
+                if (expr_stack.size() < t.value.stack_depth()) expr_stack.resize(t.value.stack_depth());
+                v = t.value.eval(Cplx(0.0, 0.0), a, expr_stack.data());
+                if (std::isinf(v.real()) || std::isinf(v.imag())) v = kInfPoint;
+            }
+        }
+        s.tv[j] = v;
+        if (t.match == TargetMatch::LandsOn && !cplx_nan(v)) {
+            s.land_idx.push_back(static_cast<int>(j));
+            s.land_pts.push_back(v);
+        }
+    }
+}
+
+TargetPixel classify_targets(const CompiledMap& f, const InfinityStatus& inf, Cplx c0,
+                             const std::vector<Target>& targets, double tol,
+                             const CriticalOrbitOptions& opts, TargetScratch& s) {
+    TargetPixel px;
+    if (cplx_nan(c0)) return px;
+    const CriticalOrbitOutcome o = track_critical_orbit(f, inf, c0, opts);
+    if (!s.land_idx.empty())
+        first_landings(f, inf, c0, s.land_pts, tol, opts.budget, opts.poly_R2, s.first_hit);
+
+    int matches = 0;
+    std::size_t li = 0;   // position in land_idx
+    for (std::size_t j = 0; j < targets.size(); ++j) {
+        bool hit = false;
+        double sm = 0.0;
+        if (targets[j].match == TargetMatch::LandsOn) {
+            if (li < s.land_idx.size() && s.land_idx[li] == static_cast<int>(j)) {
+                const int n = s.first_hit[li++];
+                if (n > 0) { hit = true; sm = static_cast<double>(n); }
+            }
+        } else if (o.resolved() && !cplx_nan(s.tv[j])) {
+            for (const Cplx& c : o.cycle) {
+                if (sphere_chordal(c, s.tv[j]) < tol) { hit = true; break; }
+            }
+            sm = o.nu;
+        }
+        if (!hit) continue;
+        if (matches++ == 0) { px.label = static_cast<int>(j); px.smooth = sm; }
+    }
+    px.conflict = matches >= 2;
+    if (o.resolved()) px.period = o.period;
+    if (matches == 0) {
+        px.label = o.resolved() ? kTargetOther : kTargetUndecided;
+        px.smooth = o.resolved() ? o.nu : 0.0;
+    }
+    return px;
+}
+
+// The orbit options a Targets render runs with at parameter p.
+CriticalOrbitOptions target_orbit_options(const Map& map, const std::optional<Family>& recognized,
+                                          const PolyCoeffsInA& fit, Cplx p, const RenderSettings& rs,
+                                          int degree, std::vector<Cplx>& scratch) {
+    CriticalOrbitOptions o;
+    o.budget = rs.max_iter;
+    o.tol = rs.tol;
+    if (map.escape_certified()) {
+        const PolyEscape esc = poly_escape(map, recognized, p, rs.escape_radius, &fit, &scratch);
+        o.poly_R2 = esc.R2;
+        o.poly_degree = degree;
+        o.poly_offset = esc.offset;
+    }
+    return o;
+}
+
+TargetsResult empty_targets(int res) {
+    TargetsResult out;
+    out.labels = Image(res, res);
+    out.smooth = Image(res, res);
+    out.period = Image(res, res);
+    std::fill(out.labels.data.begin(), out.labels.data.end(), static_cast<double>(kTargetUndecided));
+    return out;
+}
+
+// The degree to use for the polynomial smooth escape fraction.
+int targets_degree(const Map& map, const RationalMap* rmap, const std::optional<Family>& recognized) {
+    if (recognized) return Map(*recognized, Cplx(0.0, 0.0)).degree();
+    if (map.custom_map()) return map.custom_map()->degree(Cplx(0.618, 0.382));
+    if (rmap) return rmap->degree(Cplx(0.618, 0.382));
+    return map.degree();
+}
+
+}  // namespace
+
+TargetsResult Renderer::render_parameter_targets(const TargetSeed& seed,
+                                                 const std::vector<Target>& targets, double tol,
+                                                 const std::atomic<bool>* cancel) const {
+    const int res = view_.resolution;
+    TargetsResult out = empty_targets(res);
+    if (map_.family() == Family::Composed) return out;   // no free parameter
+
+    std::optional<RationalMap> synthesized;
+    const RationalMap* rmap = orbit_map(map_, synthesized);
+    if (!rmap) return out;
+    const RationalMap* custom = map_.custom_map();
+    const std::optional<Family> recognized = custom ? recognize_family(*custom) : std::nullopt;
+    const PolyCoeffsInA fit = (custom && !recognized && map_.escape_certified())
+                                  ? custom->compile_polynomial_coefficients_in_a()
+                                  : PolyCoeffsInA{};
+    const int degree = targets_degree(map_, rmap, recognized);
+    const bool by_label = seed.kind != TargetSeed::Kind::Expression;
+    const CriticalLabelBase base = by_label ? rmap->critical_label_base() : CriticalLabelBase{};
+
+    std::atomic<long long> conflicts{0};
+    parallel_columns([&](int col) {
+        CompiledMap compiled;
+        TargetScratch s;
+        std::vector<Cplx> expr_stack, scratch;
+        long long local_conflicts = 0;
+        for (int row = 0; row < res; ++row) {
+            const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
+            rmap->compile_into(p, compiled);
+            const InfinityStatus inf = infinity_status(compiled);
+
+            Cplx c0(std::nan(""), 0.0);
+            if (!by_label) {
+                if (seed.expr.valid()) {
+                    if (expr_stack.size() < seed.expr.stack_depth()) expr_stack.resize(seed.expr.stack_depth());
+                    c0 = seed.expr.eval(Cplx(0.0, 0.0), p, expr_stack.data());
+                }
+            } else {
+                const std::vector<Cplx> lab = rmap->critical_point_labels(p, base);
+                if (seed.index >= 0 && seed.index < static_cast<int>(lab.size())) {
+                    c0 = lab[static_cast<std::size_t>(seed.index)];
+                    if (seed.kind == TargetSeed::Kind::CriticalValue) {
+                        if (!std::isfinite(c0.real()) || !std::isfinite(c0.imag()))
+                            c0 = inf.fixed ? kInfPoint : inf.image;
+                        else
+                            c0 = compiled_eval(compiled, c0);
+                    }
+                }
+            }
+            eval_targets(targets, p, expr_stack, s);
+            const CriticalOrbitOptions opts =
+                target_orbit_options(map_, recognized, fit, p, settings_, degree, scratch);
+            const TargetPixel px = classify_targets(compiled, inf, c0, targets, tol, opts, s);
+            out.labels.at(col, row) = static_cast<double>(px.label);
+            out.smooth.at(col, row) = px.smooth;
+            out.period.at(col, row) = static_cast<double>(px.period);
+            if (px.conflict) ++local_conflicts;
+        }
+        conflicts += local_conflicts;
+    }, cancel);
+    out.conflicts = conflicts.load();
+    return out;
+}
+
+TargetsResult Renderer::render_julia_targets(const std::vector<Target>& targets, double tol,
+                                             const std::atomic<bool>* cancel) const {
+    const int res = view_.resolution;
+    TargetsResult out = empty_targets(res);
+    std::optional<RationalMap> synthesized;
+    const RationalMap* rmap = orbit_map(map_, synthesized);
+    if (!rmap || map_.family() == Family::Composed) return out;   // no compiled form
+
+    const Cplx a = map_.param();
+    const RationalMap* custom = map_.custom_map();
+    const std::optional<Family> recognized = custom ? recognize_family(*custom) : std::nullopt;
+    const int degree = targets_degree(map_, rmap, recognized);
+    const CompiledMap compiled = rmap->compile(a);
+    const InfinityStatus inf = infinity_status(compiled);
+    std::vector<Cplx> scratch, expr_stack;
+    const CriticalOrbitOptions opts =
+        target_orbit_options(map_, recognized, PolyCoeffsInA{}, a, settings_, degree, scratch);
+    TargetScratch frame;   // the targets, once per frame
+    eval_targets(targets, a, expr_stack, frame);
+
+    std::atomic<long long> conflicts{0};
+    parallel_columns([&](int col) {
+        TargetScratch s = frame;
+        long long local_conflicts = 0;
+        for (int row = 0; row < res; ++row) {
+            const TargetPixel px =
+                classify_targets(compiled, inf, view_.coord(col, row), targets, tol, opts, s);
+            out.labels.at(col, row) = static_cast<double>(px.label);
+            out.smooth.at(col, row) = px.smooth;
+            out.period.at(col, row) = static_cast<double>(px.period);
+            if (px.conflict) ++local_conflicts;
+        }
+        conflicts += local_conflicts;
+    }, cancel);
+    out.conflicts = conflicts.load();
+    return out;
+}
+
 }  // namespace cdx

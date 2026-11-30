@@ -25,12 +25,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
 endif()
 
 # MSVC defines M_PI (used by several tests) only with _USE_MATH_DEFINES.
+# /utf-8: read the sources as UTF-8 and keep narrow literals UTF-8. Without it
+# MSVC encodes "\u221e" in the ANSI code page (where there is no infinity
+# sign), so the bindings' "∞" target never matched what Python sends.
 if(MSVC)
   add_compile_definitions(_USE_MATH_DEFINES)
+  add_compile_options(/utf-8)
 endif()
 
 # ---- core library -----------------------------------------------------------
-add_library(cdx_core STATIC src/renderer.cpp src/expr.cpp src/rational.cpp src/roots.cpp src/analysis.cpp src/rational_parser.cpp src/special_polys.cpp src/composed.cpp src/critical_orbits.cpp)
+add_library(cdx_core STATIC src/renderer.cpp src/expr.cpp src/rational.cpp src/roots.cpp src/analysis.cpp src/rational_parser.cpp src/special_polys.cpp src/composed.cpp src/critical_orbits.cpp src/detection.cpp src/forms.cpp)
 target_include_directories(cdx_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 find_package(Threads REQUIRED)

@@ -40,7 +40,8 @@ from PySide6.QtGui import (QAction, QColor, QIcon, QImage, QKeySequence, QPainte
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QFrame,
                                QScrollArea,
                                QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+                               QInputDialog, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+                               QPushButton, QSpinBox, QToolButton, QWidgetAction,
                                QSplitter, QStackedWidget, QTabWidget, QTextEdit, QToolBar,
                                QVBoxLayout, QWidget)
 
@@ -49,6 +50,7 @@ from app import controls, theme
 from app.about_dialog import AboutDialog
 from app.color import (color_basin, color_escape_time, color_parameter_basin,
                         color_parameter_period, color_scalar_field)
+from app import detection
 from app.complex_field import ComplexField
 from app.equation_panel import EquationPanel
 from app.facts_panel import (FactsPanel, _classify, _is_inf, critical_orbit_fates, facts_to_dict,
@@ -56,18 +58,20 @@ from app.facts_panel import (FactsPanel, _classify, _is_inf, critical_orbit_fate
 from app.info_panel import InfoPanel
 from app import label_cuts as label_cuts_module
 from app.family_views import (parameter_view_for, rename_family_meta, save_parameter_view,
-                              save_parameter_strategy, stored_parameter_strategy,
+                              save_parameter_strategy, save_targets_preset,
+                              stored_parameter_strategy,
                                set_thumbnail_key, thumbnail_key)
 from app.library_panel import (LibraryPanel, _placeholder_icon, default_dynamical_view,
                                default_view_for_mode)
+from app.mathdisplay import FormulaView
 from app.metadata_header import MetadataHeader, describe_parameter_role
 from app.orbit_panel import OrbitPanel
 from app.orbit_tracker import OrbitTracker
 from app.pane import Pane
 from app.render_cache import RenderCache
 from app.session import (DEFAULT_PARAMETER_VIEW_CENTER, DEFAULT_PARAMETER_VIEW_SCALE,
-                         PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES, RENDER_MODES, Session,
-                         render_map)
+                         PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES, RENDER_MODES, TARGETS_MODES,
+                         Session, render_map)
 from app.settings import (DEFAULT_PARAMETER_STRATEGY, Settings, family_meta_path_for,
                           library_path, load_settings, preview_path_for, previews_dir,
                           save_settings)
@@ -75,7 +79,10 @@ from app.settings_panel import (COLORING_GROUPS, RENDERING_GROUPS, SETTINGS_APPL
                                 SettingsPanel)
 from app.version import PRODUCT_NAME
 from app.plane_frame import PlaneFrame
-from app.widgets import Segment, TabbedDock, TopBar
+from app.targets import TargetsConfig, color_targets, describe_pixel, legacy_preset
+from app.targets_panel import TargetsPanel
+from app.toast import Toast
+from app.widgets import FlowLayout, Segment, TabbedDock, TopBar
 
 # Per-notch scroll zoom factor (f > 1 zooms in). ~1.15 per the spec: a
 # handful of notches gives a noticeable zoom without a single notch jumping
@@ -102,10 +109,20 @@ KEY_PAN_FRACTION = 0.1
 PAN_KEY_REPEAT_DELAY_MS = 300
 PAN_KEY_REPEAT_MS = 60
 
-# How long the status bar's per-pane controls hint stays after the cursor
-# enters a pane (it also clears when the cursor leaves).
-PANE_HINT_MS = 6000
-STATUS_FLASH_MS = 4000
+# How long a pane's controls hint (a toast) stays after the cursor enters a
+# pane (it also clears when the cursor leaves). The same hint is not shown
+# again within PANE_HINT_REPEAT_S, so moving between planes stays quiet.
+PANE_HINT_MS = 4000
+PANE_HINT_REPEAT_S = 90.0
+# Transient messages ("Loaded newton3"): a toast that fades after ~3 s.
+STATUS_FLASH_MS = 3000
+# The toast keys of the messages that withdraw themselves.
+TOAST_PRECISION = "precision"
+TOAST_RENDER_ERROR = "render_error"
+TOAST_PANE_HINT = "pane_hint"
+TOAST_TARGET_CONFLICTS = "target_conflicts"
+# The Layers row for View > Connect Orbit Points (a secondary row under Orbit).
+ORBIT_CONNECT_LINES_KEY = "orbit_connect_lines"
 # Undo history of the parameter a (plane clicks, nudges, typed values).
 PARAM_HISTORY_LIMIT = 200
 # A held/repeated arrow nudge is ONE undo step, not one per tick.
@@ -129,8 +146,13 @@ MODE_LABELS: dict[str, tuple[str, str]] = {
     "julia": ("Escape", "Escape time of each starting point z"),
     "basin": ("Basins", "Basins of attraction, colored by attractor (infinity included)"),
     "greens": ("Green's", "Green's function (escape-rate potential) of each starting point z"),
+    "parameter_targets": ("Targets", "Where the seed's orbit goes, for each parameter a: coloured "
+                                     "by which of your targets it reaches (Coloring tab)"),
+    "targets": ("Targets", "Where each starting point z goes: coloured by which of your targets "
+                           "it reaches (Coloring tab)"),
 }
-PARAMETER_MODE_ORDER = ["parameter", "parameter_greens", "parameter_basin", "parameter_period"]
+PARAMETER_MODE_ORDER = ["parameter", "parameter_greens", "parameter_basin", "parameter_period",
+                        "parameter_targets"]
 
 # How the header names a non-default parameter strategy.
 STRATEGY_HEADER_NAMES = {"slowest": "slowest", "fastest": "fastest", "per_critical": "per-critical"}
@@ -155,7 +177,7 @@ def strategy_header_text(mode: str, strategy: str, critical_index: int) -> tuple
         name += f" #{critical_index}"
     tooltip = STRATEGY_TOOLTIPS.get(strategy, "").format(index=critical_index)
     return f"{MODE_LABELS[mode][0]} · {name}", tooltip
-DYNAMICAL_MODE_ORDER = ["julia", "basin", "greens"]
+DYNAMICAL_MODE_ORDER = ["julia", "basin", "greens", "targets"]
 assert set(MODE_LABELS) == set(RENDER_MODES) == set(PARAMETER_MODE_ORDER + DYNAMICAL_MODE_ORDER)
 assert set(PARAMETER_MODE_ORDER) == set(PARAMETER_PLANE_MODES)
 
@@ -192,14 +214,14 @@ class ModeSelector:
 MIN_WINDOW_SIZE = QSize(1100, 720)
 DEFAULT_WINDOW_SIZE = QSize(1389, 868)    # a 13" MacBook's usable screen, in logical px
 SIDEBAR_MIN_WIDTH = 260
-SIDEBAR_DEFAULT_WIDTH = 300
-SETTINGS_DOCK_DEFAULT_HEIGHT = 220
+SIDEBAR_DEFAULT_WIDTH = 270   # artboard D
+SETTINGS_DOCK_DEFAULT_HEIGHT = 220   # expanded; collapsed it is its ~48 px summary line
 # Below this window width the sidebar collapses to its tab strip (and
 # re-expands above it, unless the user collapsed it by hand).
 SIDEBAR_AUTO_COLLAPSE_WIDTH = 1250
 # Bumped whenever the dock/toolbar arrangement changes shape, so an old
 # saved state is ignored instead of restoring a layout that no longer exists.
-LAYOUT_STATE_VERSION = 1
+LAYOUT_STATE_VERSION = 2   # 2: artboard D (no Orbit tab; dock collapsed to its summary)
 
 
 def default_layout_settings() -> QSettings:
@@ -353,6 +375,17 @@ class OverlayLayer:
     trace: OverlayTrace | None = None
     chip_label: str = ""      # the overlay chip's text; empty means `label`
     tooltip: str = ""
+    # Part 2 (detection): a layer whose points come from SESSION STATE (the
+    # pre-images on show, the points found in the parameter plane) rather
+    # than from (map, param) alone. state_provider(session) returns styled
+    # points (point, rgba, style, radius, label) -- style "ring" | "dot" |
+    # a marker style; a non-empty label is painted beside the point and is
+    # clickable (ImageView.label_clicked). Recomputed on every
+    # refresh_layers call (it is cheap; the finders did the work), not
+    # memoized on (map, param).
+    state_provider: Callable[[object], list] | None = None
+    default_on: bool = False     # the View-menu/Layers default
+    draw_as_path: bool = False   # join the points into one closed curve
 
     def is_visible_for(self, render_mode: str) -> bool:
         if self.gate == "always":
@@ -501,6 +534,62 @@ OVERLAY_LAYERS: list[OverlayLayer] = [
     ),
 ]
 
+# ---- Part 2: detection layers (points from session state) ---------------------------
+PREIMAGES_LAYER_KEY = "preimages"
+FOUND_CENTRES_LAYER_KEY = "found_centres"
+FOUND_BIFURCATIONS_LAYER_KEY = "found_bifurcations"
+FOUND_MISIUREWICZ_LAYER_KEY = "found_misiurewicz"
+COMPONENT_BOUNDARY_LAYER_KEY = "component_boundary"
+FOUND_LAYER_KEYS = (FOUND_CENTRES_LAYER_KEY, FOUND_BIFURCATIONS_LAYER_KEY, FOUND_MISIUREWICZ_LAYER_KEY)
+_PREIMAGE_COLOR: OverlayColor = theme.rgba("mark_preimage")
+_FOUND_CENTRE_COLOR: OverlayColor = theme.rgba("amber")
+_FOUND_BIFURCATION_COLOR: OverlayColor = theme.rgba("teal")
+_FOUND_MISIUREWICZ_COLOR: OverlayColor = theme.rgba("text")
+_BOUNDARY_COLOR: OverlayColor = theme.rgba("teal", 200)
+
+
+def _no_points(rational_map, param, facts):
+    return []
+
+
+OVERLAY_LAYERS.extend([
+    OverlayLayer(
+        key=PREIMAGES_LAYER_KEY, label="Pre-images", gate="dynamical", marker_radius=5.0,
+        points_provider=_no_points,
+        state_provider=lambda session: detection.preimage_points(session, _PREIMAGE_COLOR),
+        legend_label="Pre-images: depth 1 rings, deeper dots", legend_swatches=(_PREIMAGE_COLOR,),
+        tooltip="The pre-images of z₀ (or of a marked point): rings at depth 1, fading dots deeper",
+        default_on=True),
+    OverlayLayer(
+        key=FOUND_CENTRES_LAYER_KEY, label="Centres", gate="parameter", marker_radius=5.0,
+        points_provider=_no_points,
+        state_provider=lambda session: detection.found_points(
+            session, ("centre",), _FOUND_CENTRE_COLOR, "circle", 5.0),
+        legend_swatches=(_FOUND_CENTRE_COLOR,), default_on=True,
+        tooltip="Centres found with Find › Centre (click a label to go there)"),
+    OverlayLayer(
+        key=FOUND_BIFURCATIONS_LAYER_KEY, label="Bifurcation points", gate="parameter",
+        marker_radius=5.0, points_provider=_no_points,
+        state_provider=lambda session: detection.found_points(
+            session, ("bifurcation", "root"), _FOUND_BIFURCATION_COLOR, "diamond", 5.0),
+        legend_swatches=(_FOUND_BIFURCATION_COLOR,), default_on=True,
+        tooltip="Bond points and roots found with Find › Bifurcation"),
+    OverlayLayer(
+        key=FOUND_MISIUREWICZ_LAYER_KEY, label="Misiurewicz points", gate="parameter",
+        marker_radius=5.0, points_provider=_no_points,
+        state_provider=lambda session: detection.found_points(
+            session, ("misiurewicz",), _FOUND_MISIUREWICZ_COLOR, "ring", 5.0),
+        legend_swatches=(_FOUND_MISIUREWICZ_COLOR,), default_on=True,
+        tooltip="Misiurewicz points found with Find › Misiurewicz"),
+    OverlayLayer(
+        key=COMPONENT_BOUNDARY_LAYER_KEY, label="Component boundary", gate="parameter",
+        marker_radius=0.0, points_provider=_no_points,
+        state_provider=lambda session: [(z, _BOUNDARY_COLOR, "dot", 0.0, "")
+                                        for z in detection.boundary_points(session)],
+        legend_swatches=(_BOUNDARY_COLOR,), default_on=True, draw_as_path=True,
+        tooltip="|λ(a)| = 1 for the selected component (Find › Bifurcation › Trace boundary)"),
+])
+
 _OVERLAY_LAYERS_BY_KEY: dict[str, OverlayLayer] = {layer.key: layer for layer in OVERLAY_LAYERS}
 
 
@@ -508,7 +597,7 @@ _OVERLAY_LAYERS_BY_KEY: dict[str, OverlayLayer] = {layer.key: layer for layer in
 # The registry layers above, plus three overlays that are drawn by
 # paint_overlays itself rather than from a points provider: the seeded orbit,
 # the parameter marker, and its crosshair. overlay_toggles() is the ONE list
-# both the overlay chips (under each plane) and the View menu are built from.
+# both the Layers ▾ popovers (under each plane) and the View menu are built from.
 ORBIT_TOGGLE_KEY = "seeded_orbit"
 PARAM_MARKER_TOGGLE_KEY = "param_marker"
 CROSSHAIR_TOGGLE_KEY = "crosshair"
@@ -540,7 +629,7 @@ BUILTIN_OVERLAYS: list[BuiltinOverlay] = [
     BuiltinOverlay(OverlayToggle(PARAM_MARKER_TOGGLE_KEY, "Parameter Marker", "Marker", "parameter",
                                  theme.rgba("mark_param"), default=True,
                                  tooltip="Mark the current parameter a"),
-                   after=CYCLE_TRACE_KEY),
+                   after=PREIMAGES_LAYER_KEY),   # the last dynamical layer: menus stay grouped
     BuiltinOverlay(OverlayToggle(CROSSHAIR_TOGGLE_KEY, "Crosshair", "Crosshair", "parameter",
                                  None, default=False,
                                  tooltip="Thin lines through the parameter marker"),
@@ -555,7 +644,8 @@ def overlay_toggles() -> list[OverlayToggle]:
     for layer in OVERLAY_LAYERS:
         toggles.append(OverlayToggle(
             layer.key, layer.label, layer.chip_label or layer.label, layer.gate,
-            layer.legend_swatches[0] if layer.legend_swatches else None, tooltip=layer.tooltip))
+            layer.legend_swatches[0] if layer.legend_swatches else None,
+            default=layer.default_on, tooltip=layer.tooltip))
         if layer.trace is not None:
             toggles.append(OverlayToggle(
                 layer.trace.key, layer.trace.label, layer.trace.chip_label or layer.trace.label,
@@ -905,12 +995,55 @@ def _draw_marker(painter: QPainter, pixel: QPointF, radius: float, style: str,
         raise AssertionError(f"unreachable: marker style={style!r}")
 
 
+def _draw_styled_point(painter: QPainter, pixel: QPointF, radius: float, style: str,
+                       color: OverlayColor) -> None:
+    """A state-layer point: "ring" (a coloured outline, nothing filled --
+    pre-images at depth 1, Misiurewicz points), "dot" (filled, no outline --
+    deeper pre-images), or any _draw_marker style."""
+    if style == "ring":
+        pen = QPen(QColor(*color))
+        pen.setWidthF(2.0)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(pixel, radius, radius)
+    elif style == "dot":
+        if radius <= 0:
+            return
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(*color))
+        painter.drawEllipse(pixel, radius, radius)
+    else:
+        _draw_marker(painter, pixel, radius, style, color)
+
+
+POINT_LABEL_OFFSET = QPointF(10.0, -9.0)
+
+
+def _draw_point_label(painter: QPainter, pixel: QPointF, text: str, color: OverlayColor) -> QRectF:
+    """A small mono label in a dark pill beside a found point (artboard D);
+    returns its rect (the click target that sets a there)."""
+    painter.save()
+    painter.setFont(theme.mono_font(theme.FONT_SIZE_CAPTION))
+    metrics = painter.fontMetrics()
+    w = metrics.horizontalAdvance(text) + 12
+    h = metrics.height() + 4
+    rect = QRectF(pixel.x() + POINT_LABEL_OFFSET.x(), pixel.y() + POINT_LABEL_OFFSET.y() - h / 2, w, h)
+    painter.setPen(QPen(theme.color("border_strong")))
+    painter.setBrush(theme.color("overlay"))
+    painter.drawRoundedRect(rect, 6, 6)
+    painter.setPen(QColor(*color))
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+    painter.restore()
+    return rect
+
+
 def paint_registry_layers(painter: QPainter, viewport: cdx.Viewport, width: int, height: int,
                           render_mode: str, *,
                           layer_enabled: dict,
                           layer_trace_enabled: dict,
                           layer_points: dict,
-                          layer_traces: dict) -> None:
+                          layer_traces: dict,
+                          label_hits: list | None = None) -> None:
     """Draws every OVERLAY_LAYERS entry EXCEPT critical_points -- that one
     stays on paint_overlays' own dedicated show_critical_points/
     critical_points/show_traced_orbits/orbit_traces kwargs (unchanged),
@@ -949,10 +1082,32 @@ def paint_registry_layers(painter: QPainter, viewport: cdx.Viewport, width: int,
                     for a, b in drawable_polyline_segments(path, pixel_points, inflated_rect):
                         painter.drawLine(a, b)
 
-        for point, color in layer_points.get(layer.key, []):
-            if finite(point):
-                _draw_marker(painter, complex_to_pixel(point, viewport, width, height),
-                            layer.marker_radius, layer.marker_style, color)
+        points = layer_points.get(layer.key, [])
+        if layer.draw_as_path:
+            finite_points = [entry[0] for entry in points if finite(entry[0])]
+            if len(finite_points) >= 2:
+                pen = QPen(QColor(*points[0][1]))
+                pen.setWidthF(1.5)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                loop = finite_points + [finite_points[0]]
+                pixel_points = [complex_to_pixel(w, viewport, width, height) for w in loop]
+                for a, b in drawable_polyline_segments(loop, pixel_points, inflated_rect):
+                    painter.drawLine(a, b)
+            continue
+        for entry in points:
+            point, color = entry[0], entry[1]
+            if not finite(point):
+                continue
+            pixel = complex_to_pixel(point, viewport, width, height)
+            if len(entry) >= 4:
+                _draw_styled_point(painter, pixel, entry[3], entry[2], color)
+            else:
+                _draw_marker(painter, pixel, layer.marker_radius, layer.marker_style, color)
+            if len(entry) >= 5 and entry[4] and bounds.contains(pixel):
+                rect = _draw_point_label(painter, pixel, entry[4], color)
+                if label_hits is not None:
+                    label_hits.append((rect, point))
 
 
 def _overscanned(viewport: cdx.Viewport, factor: float) -> cdx.Viewport:
@@ -969,7 +1124,7 @@ def _overscanned(viewport: cdx.Viewport, factor: float) -> cdx.Viewport:
 
 
 def array_to_qimage(payload, mode: str, settings: Settings,
-                    max_iter: int) -> QImage:
+                    max_iter: int, targets: TargetsConfig | None = None) -> QImage:
     """Converts a cdx render payload (see session.render_map's own
     docstring for what `payload` actually is per mode) into a displayable,
     COLORED QImage.
@@ -1056,7 +1211,15 @@ def array_to_qimage(payload, mode: str, settings: Settings,
     Coloring is a pure DISPLAY-time transform, deliberately not baked into
     what RenderCache stores (raw float arrays) -- changing the palette must
     never be a cache key or trigger a re-render, only a re-paint.
+
+    "targets"/"parameter_targets" (app/targets.py) are categorical too:
+    stacked (labels, smooth, period), coloured by `targets`' rows
+    (color_targets) -- which is why `targets` is an argument here at all.
     """
+    if mode in TARGETS_MODES:
+        cfg = targets if targets is not None else legacy_preset()
+        rgb = color_targets(np.flipud(payload[0]), np.flipud(payload[1]), cfg, max_iter)
+        return _rgb_to_qimage(rgb)
     if mode == "basin":
         labels = np.flipud(payload[0])
         iterations = np.flipud(payload[1])
@@ -1169,7 +1332,8 @@ class RenderTask:
                 viewport: cdx.Viewport, settings: cdx.RenderSettings, mode: str,
                 cancel: cdx.CancelToken, cache: RenderCache | None = None,
                 potential: str = "pragmatic",
-                strategy: str = "slowest", critical_index: int = 0):
+                strategy: str = "slowest", critical_index: int = 0,
+                targets: TargetsConfig | None = None):
         self.request_id = request_id
         self.rational_map = rational_map
         self.param = param
@@ -1192,6 +1356,9 @@ class RenderTask:
         # off `settings`, since it changes computed values.
         self.strategy = strategy
         self.critical_index = critical_index
+        # The Targets settings, copied: the GUI thread may edit the session's
+        # own while this runs.
+        self.targets = targets.copy() if targets is not None else None
         self.signals = RenderSignals()
 
     def run(self) -> None:
@@ -1216,7 +1383,8 @@ class RenderTask:
             preview_buffer_viewport = _overscanned(preview_viewport, PREVIEW_OVERSCAN_FACTOR)
             preview_array = render_map(self.rational_map, self.param, preview_buffer_viewport,
                                        self.settings, self.mode, self.cancel, self.cache,
-                                       self.potential, self.strategy, self.critical_index)
+                                       self.potential, self.strategy, self.critical_index,
+                                       self.targets)
             if self.cancel.is_cancelled:
                 return
             self.signals.partial_ready.emit(self.request_id, preview_array, preview_buffer_viewport)
@@ -1224,13 +1392,46 @@ class RenderTask:
             full_buffer_viewport = _overscanned(self.viewport, FULL_OVERSCAN_FACTOR)
             full_array = render_map(self.rational_map, self.param, full_buffer_viewport,
                                     self.settings, self.mode, self.cancel, self.cache,
-                                    self.potential, self.strategy, self.critical_index)
+                                    self.potential, self.strategy, self.critical_index,
+                                    self.targets)
             if self.cancel.is_cancelled:
                 return
             self.signals.full_ready.emit(self.request_id, full_array, full_buffer_viewport)
         except Exception as exc:   # report to the GUI thread rather than crashing the pool
             if not self.cancel.is_cancelled:
                 self.signals.failed.emit(self.request_id, str(exc))
+
+
+# ---- Part 2: finder jobs off the UI thread -------------------------------------------
+class FinderSignals(QObject):
+    """Emitted from the worker thread; connect ONLY to bound methods of a
+    GUI-thread QObject (see app.sandbox.RenderSignals for why)."""
+    finished = Signal(int, object)   # job id, the job's return value
+    failed = Signal(int, str)
+
+
+class FinderTask(QRunnable):
+    """Runs `job(cancel)` on a pool thread. Emits nothing once cancelled."""
+
+    def __init__(self, job_id: int, job: Callable[[cdx.CancelToken], object],
+                 cancel: cdx.CancelToken):
+        super().__init__()
+        self.setAutoDelete(True)
+        self.job_id = job_id
+        self.job = job
+        self.cancel = cancel
+        self.signals = FinderSignals()
+
+    def run(self) -> None:
+        try:
+            result = self.job(self.cancel)
+        except Exception as exc:   # an engine error is reported, never swallowed
+            if not self.cancel.is_cancelled:
+                self.signals.failed.emit(self.job_id, f"{type(exc).__name__}: {exc}")
+            return
+        if not self.cancel.is_cancelled:
+            self.signals.finished.emit(self.job_id, result)
+
 
 
 class _Runnable(QRunnable):
@@ -1297,7 +1498,7 @@ def text_undo_target(widget: QWidget | None):
 
 
 def pane_hint(render_mode: str, coupled: bool, platform: str | None = None) -> str:
-    """The status-bar hint shown when the cursor enters a pane: the
+    """The hint (a toast) shown when the cursor enters a pane: the
     registry's hinted controls for that plane (app/controls.py), labelled
     for `platform` (default: the running one)."""
     if render_mode in PARAMETER_PLANE_MODES:
@@ -1361,6 +1562,9 @@ class ImageView(QWidget):
     viewport_changed = Signal()
     orbit_changed = Signal()
     cursor_readout_changed = Signal(str)
+    # The Targets fate of the pixel under the cursor ("→ 1", "other:
+    # 2-cycle", "undecided"), or "" off a Targets image -- for the Info tab.
+    target_fate_changed = Signal(str)
     # True when the cursor enters this pane, False when it leaves -- the
     # window shows a transient controls hint for the pane (pane_hint).
     hover_changed = Signal(bool)
@@ -1380,6 +1584,10 @@ class ImageView(QWidget):
     # paths funnel through EXACTLY the same underlying invalidation logic
     # rather than two divergent copies of it.
     param_changed = Signal(complex)
+    # Part 2: a found point's label was clicked (its a), and "Pre-images of
+    # this point" was chosen on a marked point (the point).
+    label_clicked = Signal(complex)
+    preimages_requested = Signal(complex)
     # Emitted with the NUDGED complex value (session.param + one step) from
     # a PARAMETER-plane arrow-key press/repeat -- deliberately a SEPARATE
     # signal from param_changed above, not a reuse of it: param_changed's
@@ -1493,6 +1701,9 @@ class ImageView(QWidget):
         # (existing tests assert this identity to confirm memoization is
         # real, not just cheap-looking).
         self._layer_point_values: dict[str, list[complex]] = {}
+        # (label rect, point) for every found-point label painted last time
+        # -- the click targets (see mouseReleaseEvent).
+        self._label_hits: list[tuple[QRectF, complex]] = []
         self._layer_trace_values: dict[str, list[list[complex]] | None] = {}
 
         self._rubber_band_rect: QRect | None = None
@@ -1602,7 +1813,8 @@ class ImageView(QWidget):
         # for a RATIONAL map's render (Stage 2/Stage 3 -- see render_map/
         # array_to_qimage's own docstrings, distinguished the SAME way
         # there: ndim, not a second flag threaded through).
-        stacked = (mode in ("basin", "parameter_basin", "parameter_period", "julia", "parameter") or
+        stacked = (mode in ("basin", "parameter_basin", "parameter_period", "julia", "parameter",
+                            *TARGETS_MODES) or
                   (mode in ("greens", "parameter_greens") and payload.ndim == 3))
         if stacked:
             height, width = payload[0].shape
@@ -1627,6 +1839,9 @@ class ImageView(QWidget):
         if mode == "basin":
             label = payload[0][raw_row, col]
             return "unresolved" if label == 0.0 else f"basin = {int(label)}"
+        if mode in TARGETS_MODES:
+            return describe_pixel(payload[0][raw_row, col], payload[2][raw_row, col],
+                                  self.session.targets)
         if mode in ("greens", "parameter_greens") and stacked:
             value = payload[0][raw_row, col]
             exact = payload[1][raw_row, col]
@@ -1717,6 +1932,8 @@ class ImageView(QWidget):
             self._layer_facts_key = key
             self._cached_facts = self.session.dynamical_facts()
             for layer in OVERLAY_LAYERS:
+                if layer.state_provider is not None:
+                    continue
                 resolved = list(layer.points_provider(self.session.map, self.session.param,
                                                        self._cached_facts))
                 self._layer_points[layer.key] = resolved
@@ -1724,6 +1941,12 @@ class ImageView(QWidget):
                 if layer.trace is not None:
                     self._layer_traces[layer.trace.key] = None   # stale -- lazily recomputed below
                     self._layer_trace_values[layer.trace.key] = None
+        # State layers (pre-images, found points): from session state, every call.
+        for layer in OVERLAY_LAYERS:
+            if layer.state_provider is not None:
+                resolved = list(layer.state_provider(self.session))
+                self._layer_points[layer.key] = resolved
+                self._layer_point_values[layer.key] = [entry[0] for entry in resolved]
         for layer in OVERLAY_LAYERS:
             if (layer.trace is not None and self._layer_trace_enabled.get(layer.trace.key, False)
                     and self._layer_traces.get(layer.trace.key) is None):
@@ -1806,7 +2029,7 @@ class ImageView(QWidget):
 
     def set_overlay(self, key: str, on: bool) -> None:
         """One entry point for every overlay switch (see overlay_toggles):
-        what the overlay chips and the View menu both call."""
+        what the Layers popovers and the View menu both call."""
         if key == ORBIT_TOGGLE_KEY:
             self._show_orbit = on
         elif key == PARAM_MARKER_TOGGLE_KEY:
@@ -2026,7 +2249,7 @@ class ImageView(QWidget):
         # set_image is ever called -- this can never run with a mode that
         # doesn't match what was actually rendered.
         image = array_to_qimage(payload, self.pane.render_mode, self.session.settings,
-                                self.session.render_settings.max_iter)
+                                self.session.render_settings.max_iter, self.session.targets)
         self._pixmap = QPixmap.fromImage(image)
         self._buffer_viewport = buffer_viewport
         # Raw payload + the mode it was rendered under, kept for the cursor
@@ -2042,6 +2265,13 @@ class ImageView(QWidget):
         self._buffer_labelled = (self._buffer_mode == "julia" and
                                  not cdx.polynomial_escape_certified(self.session.map))
         self.update()
+
+    def recolor(self) -> None:
+        """Repaints from the last rendered payload with the CURRENT colour
+        settings -- no render (Targets colours; see SandboxWindow.recolor_targets)."""
+        if (self._buffer_payload is not None and self._buffer_viewport is not None
+                and self._buffer_mode == self.pane.render_mode):
+            self.set_image(self._buffer_payload, self._buffer_viewport)
 
     def no_effect_parameter_message(self) -> str | None:
         """None ordinarily. On a PARAMETER-plane pane for a map where `a`
@@ -2065,6 +2295,7 @@ class ImageView(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
+        self._label_hits = []
         message = self.no_effect_parameter_message()
         if message is not None:
             painter.fillRect(self.rect(), theme.color("bg"))
@@ -2116,7 +2347,8 @@ class ImageView(QWidget):
                               layer_enabled=self._layer_enabled,
                               layer_trace_enabled=self._layer_trace_enabled,
                               layer_points=self._layer_points,
-                              layer_traces=self._layer_traces)
+                              layer_traces=self._layer_traces,
+                              label_hits=self._label_hits)
         self._paint_label_cuts(painter)
         self._paint_offscreen_arrow(painter)
         self._paint_readout_chips(painter)
@@ -2409,6 +2641,8 @@ class ImageView(QWidget):
         # coordinate (and, mid-pan, what's still on screen at that point)
         # stays meaningful throughout the gesture, not just once it ends.
         self.cursor_readout_changed.emit(self.cursor_readout_text(pos))
+        self.target_fate_changed.emit(
+            (self._sample_at_pixel(pos) or "") if self._buffer_mode in TARGETS_MODES else "")
 
     def enterEvent(self, event) -> None:
         self._update_cursor(QApplication.queryKeyboardModifiers())
@@ -2419,6 +2653,7 @@ class ImageView(QWidget):
         if self._gesture is None:
             self._update_cursor()
         self.cursor_readout_changed.emit("")
+        self.target_fate_changed.emit("")
         self.hover_changed.emit(False)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -2447,11 +2682,53 @@ class ImageView(QWidget):
             # previously did nothing at all there (_seed_orbit_at's
             # own early return for PARAMETER_PLANE_MODES).
             origin = press_pos.toPoint()
-            if self.pane.render_mode in PARAMETER_PLANE_MODES:
+            hit = self.label_at(press_pos)
+            if hit is not None:
+                self.label_clicked.emit(hit)   # a found point's label: go there
+            elif self.pane.render_mode in PARAMETER_PLANE_MODES:
                 self._set_param_at(origin)
             else:
                 self._seed_orbit_at(origin)
         # "cancelled": nothing
+
+    # ---- found-point labels and marked points (Part 2) --------------------------
+    def label_at(self, pos: QPointF) -> complex | None:
+        """The found point whose painted label contains `pos`, if any."""
+        for rect, point in reversed(self._label_hits):
+            if rect.contains(pos):
+                return point
+        return None
+
+    MARKED_POINT_HIT_PX = 8.0
+
+    def marked_point_at(self, pos: QPointF) -> complex | None:
+        """The marked point (critical, fixed or cycle point) drawn nearest
+        `pos`, within MARKED_POINT_HIT_PX -- the target of "Pre-images of
+        this point". Only the layers that are on and shown on this plane."""
+        if self.pane.render_mode in PARAMETER_PLANE_MODES:
+            return None
+        best, best_d = None, self.MARKED_POINT_HIT_PX
+        for key in (CRITICAL_POINTS_LAYER_KEY, FIXED_POINTS_LAYER_KEY, ATTRACTING_CYCLES_LAYER_KEY):
+            if not self._layer_enabled.get(key, False):
+                continue
+            for z in self._layer_point_values.get(key, []):
+                if not (math.isfinite(z.real) and math.isfinite(z.imag)):
+                    continue
+                px = self._complex_to_display_pixel(z)
+                d = math.hypot(px.x() - pos.x(), px.y() - pos.y())
+                if d <= best_d:
+                    best, best_d = z, d
+        return best
+
+    def contextMenuEvent(self, event) -> None:
+        point = self.marked_point_at(QPointF(event.pos()))
+        if point is None:
+            return
+        menu = QMenu(self)
+        action = menu.addAction(f"Pre-images of this point ({format_readout_complex(point)})")
+        action.triggered.connect(lambda: self.preimages_requested.emit(point))
+        menu.popup(event.globalPos())
+        self._context_menu = menu   # kept alive while it shows
 
     # ---- keyboard: plot-scoped keys --------------------------------------------
     # Arrows: pan (dynamical plane) / nudge the parameter marker (parameter
@@ -2632,6 +2909,7 @@ class ImageView(QWidget):
 def compose_export_image(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Viewport,
                          render_mode: str, color_settings: Settings,
                          render_settings: cdx.RenderSettings, resolution: int,
+                         targets: TargetsConfig | None = None,
                          **overlay_flags) -> QImage:
     """Renders (rational_map, param) at `viewport`'s own center/scale but a
     CHOSEN `resolution` -- via render_map, the SAME free function every
@@ -2659,8 +2937,9 @@ def compose_export_image(rational_map: cdx.RationalMap, param: complex, viewport
     array = render_map(rational_map, param, export_viewport, render_settings, render_mode,
                        potential=color_settings.greens_potential,
                        strategy=color_settings.parameter_strategy,
-                       critical_index=color_settings.parameter_critical_index)
-    image = array_to_qimage(array, render_mode, color_settings, render_settings.max_iter)
+                       critical_index=color_settings.parameter_critical_index,
+                       targets=targets)
+    image = array_to_qimage(array, render_mode, color_settings, render_settings.max_iter, targets)
     painter = QPainter(image)
     paint_overlays(painter, export_viewport, resolution, resolution, render_mode,
                    param=param, **overlay_flags)
@@ -2996,7 +3275,7 @@ class ExportImageDialog(QDialog):
             self._param_marker_checkbox.toggled.connect(self._update_preview)
             layout.addWidget(self._param_marker_checkbox)
 
-        # The painted legend is off on screen by default (the overlay chips
+        # The painted legend is off on screen by default (the Layers rows
         # carry the swatches now), but an exported image has no chips: offer it.
         self._legend_checkbox = QCheckBox("Legend", self)
         self._legend_checkbox.setChecked(self._pane.image_view._show_legend)
@@ -3070,7 +3349,7 @@ class ExportImageDialog(QDialog):
         image = compose_export_image(
             self._session.map, self._session.param, self._pane.viewport, self._pane.render_mode,
             self._session.settings, self._session.render_settings, EXPORT_PREVIEW_RESOLUTION,
-            **self.overlay_flags())
+            self._session.targets, **self.overlay_flags())
         self._preview_label.setPixmap(QPixmap.fromImage(image))
 
 
@@ -3090,8 +3369,9 @@ class SandboxWindow(QMainWindow):
         self._last_nudge_time: float | None = None
         self._sidebar_auto_collapsed = False
         self._was_narrow = False
-        self._status_base_message = ""
         self._status_cursor_text = ""
+        self.precision_warning = ""   # the current precision-floor warning ('' when none)
+        self.pane_hint = ""           # the controls hint of the pane under the cursor
 
         # Persisted settings (app/settings.py's config file, next to where a
         # saved family library also lives -- see app.settings.config_dir)
@@ -3184,6 +3464,11 @@ class SandboxWindow(QMainWindow):
         # belongs to with a plain pending_tasks-membership scan, including
         # for a STALE id no pane currently considers current.
         self._next_render_id = 0
+        # RenderTasks dispatched (a cache hit inside one still counts); tests
+        # use it, with session.RENDER_COMPUTE_COUNT, to prove a recolour
+        # rendered nothing.
+        self.render_start_count = 0
+        self.last_target_conflicts = 0
 
         # One debounce timer PER PANE -- an ambient edit (scroll/drag) on
         # one pane must not restart, or be satisfied by, a render of the
@@ -3226,6 +3511,7 @@ class SandboxWindow(QMainWindow):
         for pane, view in ((self.pane, self.image_view), (self.pane2, self.image_view2)):
             view.viewport_changed.connect(lambda p=pane: self._on_viewport_changed(p))
             view.cursor_readout_changed.connect(self._on_cursor_readout_changed)
+            view.target_fate_changed.connect(self._on_target_fate)
             view.hover_changed.connect(lambda inside, p=pane: self._on_pane_hover(p, inside))
             # No pane-capturing lambda needed here -- mousePressEvent
             # always emits pane_activated (moving focus) BEFORE a release
@@ -3260,12 +3546,27 @@ class SandboxWindow(QMainWindow):
             # act on the focused pane (see _set_focused_pane).
             view.pane_activated.connect(lambda p=pane: self._set_focused_pane(p))
 
-        self.orbit_panel = OrbitPanel(self.session, self.image_view, self)
+        # ---- the two complex fields that left the toolbar ---------------------------
+        # `a` sits on the Equation tab (it is the active parameter's value) and
+        # z0 in the orbit strip; each stays in sync with clicks in the planes
+        # (see _apply_param_change and _on_orbit_changed).
+        self.param_field = ComplexField("", self.session.param, self)
+        self.param_field.setAccessibleName("Value of the active parameter")
+        self.param_field.committed.connect(self._on_param_field_committed)
+        self.z0_field = ComplexField("", complex(0, 0), self)
+        self.z0_field.setAccessibleName("Orbit seed z0")
+        self.z0_field.committed.connect(self._on_z0_field_committed)
+
+        # The orbit strip: always visible under whichever plane is the
+        # dynamical one (_sync_orbit_panel moves it between the frames).
+        self.orbit_panel = OrbitPanel(self.session, self.image_view, self, z0_field=self.z0_field)
+        self.orbit_strip = self.orbit_panel   # the name artboard D uses
         self.metadata_header = MetadataHeader(self.session, self.pane, self)
 
         # Each pane is a PlaneFrame: caps title + segmented mode control,
-        # the framed image, and a row of overlay chips (added in
-        # _build_overlay_chips, once the View-menu actions they mirror exist).
+        # the framed image, and a footer with the plane's Layers ▾ button
+        # (rows added in _build_layers, once the View-menu actions they mirror
+        # exist) -- or, on the dynamical plane, the orbit strip.
         # mode_combo/mode_combo2 are compatibility shims over the segmented
         # controls (setCurrentText(mode) still switches that pane's mode).
         self.plane_frame = PlaneFrame(self.image_view, self)
@@ -3275,7 +3576,7 @@ class SandboxWindow(QMainWindow):
         for pane, frame in self._plane_frames.items():
             frame.mode_control.selected.connect(
                 lambda mode, p=pane: self._on_mode_changed(p, mode))
-            frame.resized.connect(self._equalize_chip_rows)
+            frame.resized.connect(self._equalize_footers)
         self.mode_combo = ModeSelector(self, self.pane)
         self.mode_combo2 = ModeSelector(self, self.pane2)
         self._mode_combos: dict[Pane, ModeSelector] = {
@@ -3315,18 +3616,7 @@ class SandboxWindow(QMainWindow):
         self.setCentralWidget(self.workspaces)
         self._extra_panels: list[QWidget] = []   # see add_panel
 
-        # ---- the two complex fields that left the toolbar ---------------------------
-        # `a` sits on the Equation tab (it is the active parameter's value) and
-        # z0 on the Orbit tab; each stays in sync with clicks in the planes
-        # (see _apply_param_change and _on_orbit_changed).
-        self.param_field = ComplexField("", self.session.param, self)
-        self.param_field.setAccessibleName("Value of the active parameter")
-        self.param_field.committed.connect(self._on_param_field_committed)
-        self.z0_field = ComplexField("", complex(0, 0), self)
-        self.z0_field.setAccessibleName("Orbit seed z0")
-        self.z0_field.committed.connect(self._on_z0_field_committed)
-
-        # ---- sidebar (right dock): Info | Library | Facts ----------------------------
+        # ---- sidebar (right dock): Facts | Library | Info ----------------------------
         self.sidebar = TabbedDock("Sidebar", "SidebarDock", "right", self)
         self.info_panel = InfoPanel(self)
         # Library thumbnails: parameter planes, rendered off the GUI thread
@@ -3343,11 +3633,12 @@ class SandboxWindow(QMainWindow):
                                           on_renamed=self._on_family_renamed)
         self.facts_panel = FactsPanel(self.session, self._on_center_view,
                                       self._on_seed_orbit_from_facts, self)
-        # Info scrolls itself (a QTextBrowser); the others get a scroll area.
-        self.sidebar.add_tab(self.info_panel, "Info", "Controls and this map", scroll=False)
+        # Facts first and open by default (artboard D). Info scrolls itself
+        # (a QTextBrowser); the others get a scroll area.
+        self.sidebar.add_tab(self.facts_panel, "Facts", "This map at this a: summary, found points, tables")
         self.sidebar.add_tab(self.library_panel, "Library", "Families: presets and yours")
-        self.sidebar.add_tab(self.facts_panel, "Facts", "Critical points, fixed points, cycles, poles")
-        self.sidebar.set_current_widget(self.library_panel)
+        self.sidebar.add_tab(self.info_panel, "Info", "Controls and this map", scroll=False)
+        self.sidebar.set_current_widget(self.facts_panel)
         self.sidebar.currentChanged.connect(self._on_sidebar_tab_changed)
         self.sidebar.collapsedChanged.connect(lambda _c: self._refresh_this_map())
         # Expanding the sidebar by hand makes it the user's choice again.
@@ -3385,34 +3676,46 @@ class SandboxWindow(QMainWindow):
                                             schedule_apply=self._settings_apply_timer.start)
         self._settings_apply_timer.timeout.connect(self.rendering_panel.apply_pending)
         self._settings_apply_timer.timeout.connect(self.coloring_panel.apply_pending)
+        # The Targets editor lives in the Coloring tab, in place of its
+        # ordinary fields while the focused pane is in Targets mode.
+        self.targets_panel = TargetsPanel(self.session, self._on_targets_changed,
+                                          lambda: self.session.map.name, self)
+        self.coloring_panel.set_extra(self.targets_panel)
         self.settings_panel = self.rendering_panel   # old name
         self.rendering_tab, self.coloring_tab = self.rendering_panel, self.coloring_panel
-        self.orbit_tab = QWidget(self)
-        orbit_layout = QVBoxLayout(self.orbit_tab)
-        orbit_layout.setContentsMargins(18, 12, 18, 12)
-        orbit_layout.setSpacing(8)
-        z0_row = QHBoxLayout()
-        z0_label = QLabel("z₀ =")
-        z0_label.setProperty("mono", True)
-        z0_row.addWidget(z0_label)
-        z0_row.addWidget(self.z0_field, 1)
-        z0_row.addStretch(2)
-        orbit_layout.addLayout(z0_row)
-        orbit_layout.addWidget(self.orbit_panel)
-        self.connect_lines_checkbox = QCheckBox("Connect orbit points", self)
-        self.connect_lines_checkbox.setChecked(True)
-        orbit_layout.addWidget(self.connect_lines_checkbox)
-        orbit_layout.addStretch(1)
-        self.settings_dock.add_tab(self.equation_tab, "Equation", "The map f(z) and its parameters")
+        self.settings_dock.add_tab(self.equation_tab, "Equation", "Edit f(z), its parameters; Build ▾")
         self.settings_dock.add_tab(self.rendering_tab, "Rendering", "Resolution, iterations, threads, cache")
         self.settings_dock.add_tab(self.coloring_tab, "Coloring", "Palette, scaling, Green's function")
-        self.settings_dock.add_tab(self.orbit_tab, "Orbit", "Seed, step and run an orbit")
+        # Collapsed, the dock is one summary line (artboard D): EQUATION, the
+        # typeset f(z), the value of a, and a button per tab.
+        self.dock_summary = QWidget(self)
+        summary = QHBoxLayout(self.dock_summary)
+        summary.setContentsMargins(0, 0, 0, 0)
+        summary.setSpacing(14)
+        summary_title = QLabel("EQUATION", self.dock_summary)
+        summary_title.setProperty("role", "dockTitle")
+        summary.addWidget(summary_title)
+        self.dock_formula = FormulaView(self.dock_summary, compact=True, px=18, height=32,
+                                        max_natural_width=520)
+        self.dock_formula.set_empty_text("(empty map)")
+        summary.addWidget(self.dock_formula, 0)
+        self.dock_param_label = QLabel(self.dock_summary)
+        self.dock_param_label.setProperty("mono", True)
+        self.dock_param_label.setTextFormat(Qt.TextFormat.RichText)
+        self.dock_param_label.setAccessibleName("Value of the active parameter")
+        summary.addWidget(self.dock_param_label)
+        summary.addStretch(1)
+        self.settings_dock.set_summary(
+            self.dock_summary,
+            lambda title, is_open: (f"Edit · Build {'▾' if is_open else '▴'}"
+                                    if title == "Equation" else title))
         # Never shorter (while expanded) than the f(z) row plus a one-line
         # preview: the preview then fits whatever room it gets, never cut off.
         m = eq_layout.contentsMargins()
         self.settings_dock.set_expanded_minimum_height(
             self.settings_dock.header.sizeHint().height() + m.top() + m.bottom()
             + self.equation_panel.minimum_height_with_preview() + 4)
+        self.settings_dock.set_default_extent(SETTINGS_DOCK_DEFAULT_HEIGHT)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.settings_dock)
         # Bottom dock spans the full width under the planes AND the sidebar.
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.BottomDockWidgetArea)
@@ -3558,9 +3861,10 @@ class SandboxWindow(QMainWindow):
         self.orbit_connect_lines_action.setChecked(True)
         self.orbit_connect_lines_action.toggled.connect(self.image_view.set_orbit_connect_lines)
         self.orbit_connect_lines_action.toggled.connect(self.image_view2.set_orbit_connect_lines)
-        # The Orbit tab's checkbox and this menu item are one setting.
-        self.orbit_connect_lines_action.toggled.connect(self.connect_lines_checkbox.setChecked)
-        self.connect_lines_checkbox.toggled.connect(self.orbit_connect_lines_action.setChecked)
+        # The Layers popover's "Connect points" row (under Orbit) mirrors
+        # this one setting -- see _build_layers. Meaningless without the orbit.
+        self.seeded_orbit_action.toggled.connect(self.orbit_connect_lines_action.setEnabled)
+        self.orbit_connect_lines_action.setEnabled(self.seeded_orbit_action.isChecked())
         self.view_menu.addSeparator()
 
         # Legend (Stage 3) -- menu-only, like Fixed Points/Attracting Cycles/
@@ -3615,26 +3919,39 @@ class SandboxWindow(QMainWindow):
         self.info_action.setShortcuts(controls.key_sequences("app.info"))
         self.info_action.triggered.connect(lambda: self.sidebar.reveal(self.info_panel))
 
-        self.statusBar().showMessage("")
-        # Transient controls hint for the pane under the cursor: its OWN
-        # label (right side), so it never overwrites the scale/coordinate
-        # readout in the message area; cleared on leave or after
-        # PANE_HINT_MS.
-        self.pane_hint_label = QLabel(self)
-        self.statusBar().addPermanentWidget(self.pane_hint_label)
+        # ---- status bar: cursor coordinates (left), the controls hint (right) ------
+        # Everything else that used to pass through here -- flashes, pane
+        # hints, the precision-floor warning, render errors -- is a toast
+        # (app.toast) or the top bar's Ready / Rendering… text.
+        self.statusBar().setSizeGripEnabled(False)
+        self.cursor_label = QLabel(self)
+        self.cursor_label.setProperty("mono", True)
+        self.cursor_label.setProperty("role", "statusText")
+        self.cursor_label.setAccessibleName("Cursor coordinates")
+        self.statusBar().addWidget(self.cursor_label, 1)
+        self.controls_hint_button = QPushButton(self._controls_hint_text(), self)
+        self.controls_hint_button.setProperty("role", "statusLink")
+        self.controls_hint_button.setFlat(True)
+        self.controls_hint_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.controls_hint_button.setToolTip("Controls & Shortcuts (the Info tab)")
+        self.controls_hint_button.clicked.connect(self.info_action.trigger)
+        self.statusBar().addPermanentWidget(self.controls_hint_button)
+        self.toast = Toast(self, bottom_anchor=self.settings_dock, top_anchor=self.workspaces)
+        self.toast.dismissed.connect(self._on_toast_dismissed)
         self._pane_hint_timer = QTimer(self)
         self._pane_hint_timer.setSingleShot(True)
         self._pane_hint_timer.setInterval(PANE_HINT_MS)
-        self._pane_hint_timer.timeout.connect(self.pane_hint_label.clear)
-        self._status_flash = ""
-        self._status_flash_timer = QTimer(self)
-        self._status_flash_timer.setSingleShot(True)
-        self._status_flash_timer.timeout.connect(self._clear_status_flash)
+        self._pane_hint_timer.timeout.connect(lambda: self.toast.clear(TOAST_PANE_HINT))
+        self._pane_hint_shown: dict[str, float] = {}   # hint text -> when last shown
+        self._precision_state = ""                     # "", "near" or "at"
+        self._precision_dismissed = False
 
-        self._build_overlay_chips()
+        self._build_layers()
+        self._build_detection_ui()
         self._update_pane_focus_styling()
         self._sync_mode_controls()
         self._sync_orbit_panel()
+        self._refresh_dock_summary()
 
     def _on_open_settings(self) -> None:
         """File > Settings... / Cmd+, / Ctrl+,: the Rendering tab of the dock
@@ -3645,9 +3962,9 @@ class SandboxWindow(QMainWindow):
         """One checkable QAction per overlay switch (overlay_toggles(): every
         OVERLAY_LAYERS entry and its gated trace, plus the seeded orbit, the
         parameter marker and its crosshair) -- called once from _build_ui.
-        The overlay chips under each plane are built from the SAME list
-        (_build_overlay_chips) and mirror these actions, so the menu and the
-        chips can never disagree.
+        Each plane's Layers ▾ popover is built from the SAME list
+        (_build_layers) and mirrors these actions, so the menu and the
+        popovers can never disagree.
 
         Each action drives BOTH ImageViews (one visual preference, not one
         per pane). A trace's action is enabled only while its layer is on.
@@ -3673,23 +3990,436 @@ class SandboxWindow(QMainWindow):
             setattr(self, f"{toggle.key}_action", action)
         self.view_menu.addSeparator()
 
-    def _build_overlay_chips(self) -> None:
-        """The chip row under each plane, one chip per overlay switch whose
-        gate matches the plane; traces are small secondary chips."""
+    # ---- Part 2: detection (pre-images, centres, bifurcations, Misiurewicz) --------
+    def _build_detection_ui(self) -> None:
+        """The orbit strip's Pre-images button and the parameter plane's
+        Find row (artboard D), the Facts "Found" section's wiring, and the
+        image views' label clicks / marked-point context menu."""
+        self._finder_cancel: cdx.CancelToken | None = None
+        self._finder_job_id = 0
+        self._finder_jobs: dict[int, tuple[Callable[[object], None], FinderTask]] = {}
+        # Overridable in tests (QInputDialog is modal): ask for a period when
+        # none is detected at a. Returns None when the user cancels.
+        self.ask_period: Callable[[], int | None] = self._ask_period_dialog
+
+        # ---- Pre-images (orbit strip) ----
+        self.preimage_depth = detection.PREIMAGE_DEPTH_DEFAULT
+        self.preimages_button = QToolButton(self)
+        self.preimages_button.setProperty("role", "preimages")
+        self.preimages_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.preimages_button.setToolTip("Pre-images of z₀ (the arrow sets the depth). "
+                                         "Right-click a marked point for its pre-images.")
+        self.preimages_button.clicked.connect(lambda: self.show_preimages(self.z0_field.value, "z₀"))
+        menu = QMenu(self.preimages_button)
+        self._depth_actions: dict[int, QAction] = {}
+        for depth in range(1, detection.PREIMAGE_DEPTH_MAX + 1):
+            action = menu.addAction(f"Depth {depth}")
+            action.setCheckable(True)
+            action.triggered.connect(lambda _c=False, d=depth: self.set_preimage_depth(d))
+            self._depth_actions[depth] = action
+        menu.addSeparator()
+        menu.addAction("Clear pre-images").triggered.connect(self.clear_preimages)
+        self.preimages_button.setMenu(menu)
+        self.set_preimage_depth(self.preimage_depth)
+        self.orbit_panel.add_control(self.preimages_button)
+        for view in (self.image_view, self.image_view2):
+            view.preimages_requested.connect(self._on_preimages_requested)
+            view.label_clicked.connect(self._go_to_found)
+
+        # ---- Find row (parameter plane) ----
+        self.find_row = QWidget(self)
+        # Wraps at narrow widths, like the orbit strip's controls.
+        row = FlowLayout(self.find_row, spacing=6)
+        find_label = QLabel("Find", self.find_row)
+        find_label.setProperty("role", "muted")
+        row.addWidget(find_label)
+        self.find_centre_button = QPushButton("Centre", self.find_row)
+        self.find_centre_button.setProperty("role", "find")
+        self.find_centre_button.setToolTip("Newton in a from the current a to the centre of this "
+                                           "component (period: the one detected here)")
+        self.find_centre_button.clicked.connect(self.find_centre)
+        row.addWidget(self.find_centre_button)
+
+        self.find_bifurcation_button = QToolButton(self.find_row)
+        self.find_bifurcation_button.setProperty("role", "find")
+        self.find_bifurcation_button.setText("Bifurcation ▾")
+        self.find_bifurcation_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.find_bifurcation_button.setToolTip(
+            "Where this component's cycle has multiplier e^(2πi p/q): a bond point, or the root")
+        bmenu = QMenu(self.find_bifurcation_button)
+        for p_, q_ in detection.BIFURCATION_DEFAULT_ANGLES:
+            bmenu.addAction(f"{p_}/{q_}").triggered.connect(
+                lambda _c=False, pp=p_, qq=q_: self.find_bifurcation(pp, qq))
+        more = bmenu.addMenu("More angles")
+        for p_, q_ in detection.all_angles():
+            if (p_, q_) not in detection.BIFURCATION_DEFAULT_ANGLES:
+                more.addAction(f"{p_}/{q_}").triggered.connect(
+                    lambda _c=False, pp=p_, qq=q_: self.find_bifurcation(pp, qq))
+        bmenu.addAction("Root, λ = 1").triggered.connect(lambda: self.find_bifurcation(0, 1))
+        bmenu.addSeparator()
+        self.mark_all_action = bmenu.addAction(
+            f"Mark all to q ≤ {detection.MARK_ALL_MAX_Q}")
+        self.mark_all_action.triggered.connect(self.mark_all_bifurcations)
+        self.trace_boundary_action = bmenu.addAction("Trace component boundary")
+        self.trace_boundary_action.triggered.connect(self.trace_component_boundary)
+        self.find_bifurcation_button.setMenu(bmenu)
+        row.addWidget(self.find_bifurcation_button)
+
+        self.find_misiurewicz_button = QToolButton(self.find_row)
+        self.find_misiurewicz_button.setProperty("role", "find")
+        self.find_misiurewicz_button.setText("Misiurewicz ▾")
+        self.find_misiurewicz_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.find_misiurewicz_button.setToolTip(
+            "a where the critical point is strictly pre-periodic: f^(k+p)(c) = f^k(c)")
+        mmenu = QMenu(self.find_misiurewicz_button)
+        box = QWidget(mmenu)
+        grid = QHBoxLayout(box)
+        grid.setContentsMargins(10, 6, 10, 6)
+        grid.setSpacing(6)
+        self.misiurewicz_k = QSpinBox(box)
+        self.misiurewicz_k.setRange(1, 20)
+        self.misiurewicz_k.setValue(2)
+        self.misiurewicz_k.setPrefix("k = ")
+        self.misiurewicz_k.setToolTip("Pre-period, counted from the critical point itself")
+        self.misiurewicz_p = QSpinBox(box)
+        self.misiurewicz_p.setRange(1, 20)
+        self.misiurewicz_p.setValue(1)
+        self.misiurewicz_p.setPrefix("p = ")
+        self.misiurewicz_p.setToolTip("Period of the cycle it lands on")
+        go = QPushButton("Find", box)
+        go.setProperty("role", "primary")
+        go.clicked.connect(lambda: (mmenu.close(), self.find_misiurewicz()))
+        for w in (self.misiurewicz_k, self.misiurewicz_p, go):
+            grid.addWidget(w)
+        action = QWidgetAction(mmenu)
+        action.setDefaultWidget(box)
+        mmenu.addAction(action)
+        self.find_misiurewicz_button.setMenu(mmenu)
+        row.addWidget(self.find_misiurewicz_button)
+
+        self.show_found_button = QPushButton("Show found", self.find_row)
+        self.show_found_button.setProperty("role", "ghost")
+        self.show_found_button.setCheckable(True)
+        self.show_found_button.setToolTip("Show or hide every found point (each kind is also a "
+                                          "Layers entry)")
+        self.show_found_button.toggled.connect(self._on_show_found_toggled)
+        for key in FOUND_LAYER_KEYS:
+            self.overlay_actions[key].toggled.connect(lambda _c: self._sync_show_found())
+        self._sync_show_found()
+        row.addWidget(self.show_found_button)
+
+        self.facts_panel.set_clear_found_handler(self.clear_found)
+
+    def _sync_find_row(self) -> None:
+        """The Find row sits under whichever plane is the parameter plane."""
+        if not hasattr(self, "find_row"):
+            return
+        coupled = self.coupled_view_action.isChecked()
+        host = None
+        for pane in sorted(self.panes, key=lambda p: p is not self._focused_pane):
+            if pane.render_mode in PARAMETER_PLANE_MODES and (coupled or pane is self._focused_pane):
+                host = self._plane_frames[pane]
+                break
+        for frame in self._plane_frames.values():
+            if frame is not host and frame.tools() is self.find_row:
+                frame.set_tools(None)
+        if host is not None:
+            host.set_tools(self.find_row)
+        else:
+            self.find_row.setParent(self)
+            self.find_row.hide()
+
+    # ---- running a finder off the UI thread ----
+    def _family_key(self) -> str:
+        return detection.FoundStore.family_key(self.session.map)
+
+    def finder_critical_index(self, a: complex) -> int:
+        """The critical point the finders act on: the selected one under the
+        Per-critical strategy, otherwise the one slowest to escape at a."""
+        settings = self.session.settings
+        if settings.parameter_strategy == "per_critical":
+            return settings.parameter_critical_index
+        return cdx.choose_critical_index(self.session.map, a)
+
+    def _start_finder(self, job: Callable[[cdx.CancelToken], object],
+                      on_done: Callable[[object], None], busy: str) -> int:
+        if self._finder_cancel is not None:
+            self._finder_cancel.cancel()   # one finder at a time: the newest wins
+        self._finder_cancel = cdx.CancelToken()
+        self._finder_job_id += 1
+        task = FinderTask(self._finder_job_id, job, self._finder_cancel)
+        task.signals.finished.connect(self._on_finder_finished)
+        task.signals.failed.connect(self._on_finder_failed)
+        self._finder_jobs[self._finder_job_id] = (on_done, task)
+        self.toast.show_message(busy, 60_000)
+        self._thread_pool.start(task)
+        return self._finder_job_id
+
+    def _on_finder_finished(self, job_id: int, result: object) -> None:
+        entry = self._finder_jobs.pop(job_id, None)
+        if entry is None or job_id != self._finder_job_id:
+            return   # superseded
+        entry[0](result)
+
+    def _on_finder_failed(self, job_id: int, message: str) -> None:
+        if self._finder_jobs.pop(job_id, None) is None or job_id != self._finder_job_id:
+            return
+        self.toast.show_message(f"The finder failed: {message}", sticky=True, kind="error")
+
+    def wait_for_finder(self, timeout_ms: int = 30_000) -> bool:
+        """Tests: pump events until the current finder job has reported."""
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while self._finder_job_id in self._finder_jobs and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.005)
+        QApplication.processEvents()
+        return self._finder_job_id not in self._finder_jobs
+
+    def _map_copy(self) -> cdx.RationalMap:
+        """The worker's own copy: an edit on the UI thread never races it."""
+        return cdx.RationalMap.deserialize(self.session.map.serialize())
+
+    # ---- pre-images ----
+    def set_preimage_depth(self, depth: int) -> None:
+        self.preimage_depth = max(1, min(detection.PREIMAGE_DEPTH_MAX, depth))
+        for d, action in self._depth_actions.items():
+            action.setChecked(d == self.preimage_depth)
+        self.preimages_button.setText(f"Pre-images · depth {self.preimage_depth}")
+
+    def _on_preimages_requested(self, point: complex) -> None:
+        self.show_preimages(point, format_readout_complex(point))
+
+    def show_preimages(self, source: complex, source_text: str) -> None:
+        rmap, a, depth = self._map_copy(), self.session.param, self.preimage_depth
+        family = self._family_key()
+
+        def job(cancel):
+            return cdx.preimages(rmap, a, source, depth, detection.PREIMAGE_MAX_POINTS, cancel)
+
+        def done(result) -> None:
+            if result.cancelled:
+                return
+            self.session.preimages = detection.PreimageState(
+                family, a, source, depth, [list(level) for level in result.levels], result.capped)
+            self.overlay_actions[PREIMAGES_LAYER_KEY].setChecked(True)
+            self._refresh_detection_layers()
+            text = (f"Pre-images of {source_text}: {result.total} points, depth "
+                    f"{len(result.levels)}")
+            if result.capped:
+                text += f" (capped at {detection.PREIMAGE_MAX_POINTS} points)"
+            self.toast.show_message(text)
+
+        self._start_finder(job, done, f"Finding the pre-images of {source_text}…")
+
+    def clear_preimages(self) -> None:
+        self.session.preimages = None
+        self._refresh_detection_layers()
+
+    # ---- the parameter-plane finders ----
+    def _ask_period_dialog(self) -> int | None:
+        n, ok = QInputDialog.getInt(self, "Find centre",
+                                    "No period is detected at this a. Period n:", 1, 1, 64)
+        return n if ok else None
+
+    def find_centre(self) -> None:
+        rmap, a = self._map_copy(), self.session.param
+        idx = self.finder_critical_index(a)
+        n = cdx.detected_period(rmap, a, idx)
+        if n == 0:
+            asked = self.ask_period()
+            if not asked:
+                return
+            n = asked
+        self._start_finder(lambda c: [cdx.find_centre(rmap, a, n, idx, c)],
+                           self._on_found_results, f"Finding a centre of period {n}…")
+
+    def _component_job(self, rmap, a, idx, family):
+        """The component the bifurcation finders act on: the centre of the
+        component a is in (period detected at a), else the last centre found."""
+        n = cdx.detected_period(rmap, a, idx)
+        last = self.session.found.last_centre(family)
+
+        def resolve(cancel):
+            if n > 0:
+                centre = cdx.find_centre(rmap, a, n, idx, cancel)
+                if centre.converged:
+                    # Kept as found too, but quietly: the user asked for the
+                    # bifurcation, not for this centre.
+                    return centre, n, [("implicit", centre)]
+            if last is not None:
+                return last.a, last.period, []
+            return None, 0, []
+        return resolve
+
+    def find_bifurcation(self, p: int, q: int) -> None:
+        rmap, a, family = self._map_copy(), self.session.param, self._family_key()
+        idx = self.finder_critical_index(a)
+        resolve = self._component_job(rmap, a, idx, family)
+
+        def job(cancel):
+            centre, n, extra = resolve(cancel)
+            if centre is None:
+                return "No component here: a is not in a hyperbolic component and no centre has " \
+                       "been found yet (Find › Centre first)"
+            ca = centre.a if hasattr(centre, "a") else centre
+            return extra + [cdx.find_bifurcation(rmap, ca, n, p, q, idx, cancel)]
+
+        what = "the root" if p == 0 else f"the {p}/{q} bond point"
+        self._start_finder(job, self._on_found_results, f"Finding {what}…")
+
+    def mark_all_bifurcations(self) -> None:
+        rmap, a, family = self._map_copy(), self.session.param, self._family_key()
+        idx = self.finder_critical_index(a)
+        resolve = self._component_job(rmap, a, idx, family)
+
+        def job(cancel):
+            centre, n, extra = resolve(cancel)
+            if centre is None:
+                return "No component here (Find › Centre first)"
+            ca = centre.a if hasattr(centre, "a") else centre
+            out = list(extra)
+            for p_, q_ in [(0, 1)] + detection.all_angles():
+                if cancel.is_cancelled:
+                    break
+                out.append(cdx.find_bifurcation(rmap, ca, n, p_, q_, idx, cancel))
+            return out
+
+        self._start_finder(job, self._on_found_results,
+                           f"Marking every bond point to q ≤ {detection.MARK_ALL_MAX_Q}…")
+
+    def trace_component_boundary(self) -> None:
+        rmap, a, family = self._map_copy(), self.session.param, self._family_key()
+        idx = self.finder_critical_index(a)
+        resolve = self._component_job(rmap, a, idx, family)
+
+        def job(cancel):
+            centre, n, _extra = resolve(cancel)
+            if centre is None:
+                return "No component here (Find › Centre first)"
+            ca = centre.a if hasattr(centre, "a") else centre
+            return list(cdx.component_boundary(rmap, ca, n, idx, 256, cancel))
+
+        def done(result) -> None:
+            if isinstance(result, str):
+                self.toast.show_message(result, kind="warning")
+                return
+            self.session.component_boundary = (family, result)
+            self.overlay_actions[COMPONENT_BOUNDARY_LAYER_KEY].setChecked(True)
+            self._refresh_detection_layers()
+            self.toast.show_message(f"Component boundary: {len(result)} points on |λ| = 1")
+
+        self._start_finder(job, done, "Tracing the component boundary…")
+
+    def find_misiurewicz(self) -> None:
+        rmap, a = self._map_copy(), self.session.param
+        idx = self.finder_critical_index(a)
+        k, p = self.misiurewicz_k.value(), self.misiurewicz_p.value()
+        self._start_finder(lambda c: [cdx.find_misiurewicz(rmap, a, k, p, idx, c)],
+                           self._on_found_results, f"Finding a Misiurewicz point of type ({k}, {p})…")
+
+    def _on_found_results(self, results) -> None:
+        """Keeps every converged, new result; says what happened to the rest."""
+        if isinstance(results, str):
+            self.toast.show_message(results, kind="warning")
+            return
+        family = self._family_key()
+        added, notes = [], []
+        for r in results:
+            implicit = isinstance(r, tuple)
+            if implicit:
+                r = r[1]
+                point = detection.FoundPoint.from_result(r)
+                if self.session.found.add(family, point) is None:
+                    added.append(point)
+                continue
+            if r.cancelled:
+                continue
+            if not r.converged:
+                notes.append(f"{r.kind.capitalize()}: {r.message}")
+                continue
+            point = detection.FoundPoint.from_result(r)
+            duplicate = self.session.found.add(family, point)
+            if duplicate is not None:
+                notes.append(f"{duplicate.label()} was already found")
+            else:
+                added.append(point)
+        for key in FOUND_LAYER_KEYS:
+            self.overlay_actions[key].setChecked(True)
+        self._refresh_found()
+        if len(added) == 1 and not notes:
+            pt = added[0]
+            self.toast.show_message(f"{pt.label()} at a = {format_readout_complex(pt.a)} · "
+                                    f"{pt.certainty}")
+        elif added:
+            self.toast.show_message(f"Found {len(added)} point{'s' if len(added) != 1 else ''}"
+                                    + (f"; {len(notes)} not ({notes[0]})" if notes else ""))
+        else:
+            self.toast.show_message("Nothing new found. " + "; ".join(notes[:2]), kind="warning")
+
+    def _go_to_found(self, a: complex) -> None:
+        self._record_param_history()
+        self._apply_param_change(a)
+
+    def clear_found(self) -> None:
+        family = self._family_key()
+        self.session.found.clear(family)
+        if self.session.component_boundary and self.session.component_boundary[0] == family:
+            self.session.component_boundary = None
+        self._refresh_found()
+
+    def _refresh_found(self) -> None:
+        """The Facts "Found" section and the found-point layers, for this family."""
+        if not hasattr(self, "facts_panel") or not hasattr(self, "find_row"):
+            return
+        items = []
+        for pt in self.session.found.points(self._family_key()):
+            items.append((pt.label(), format_readout_complex(pt.a), pt.color_token(),
+                          lambda _c=False, a=pt.a: self._go_to_found(a), pt.tooltip()))
+        self.facts_panel.set_found(items)
+        self._refresh_detection_layers()
+
+    def _refresh_detection_layers(self) -> None:
+        for view in (self.image_view, self.image_view2):
+            view.refresh_layers()
+            view.update()
+
+    def _on_show_found_toggled(self, on: bool) -> None:
+        for key in FOUND_LAYER_KEYS:
+            self.overlay_actions[key].setChecked(on)
+
+    def _sync_show_found(self) -> None:
+        on = any(self.overlay_actions[k].isChecked() for k in FOUND_LAYER_KEYS)
+        if self.show_found_button.isChecked() != on:
+            self.show_found_button.blockSignals(True)
+            self.show_found_button.setChecked(on)
+            self.show_found_button.blockSignals(False)
+
+    def _build_layers(self) -> None:
+        """Each plane's Layers ▾ popover: one row per overlay switch
+        (overlay_toggles(), the same list as the View menu) whose gate
+        matches the plane; traces are indented secondary rows, and so is
+        Connect Orbit Points, right under Orbit."""
         for frame in self._plane_frames.values():
             for toggle in overlay_toggles():
-                frame.add_chip(toggle.key, self.overlay_actions[toggle.key], toggle.chip_label,
-                               toggle.gate, toggle.swatch, toggle.tooltip,
-                               secondary=toggle.parent is not None)
+                frame.add_layer(toggle.key, self.overlay_actions[toggle.key], toggle.menu_label,
+                                toggle.gate, toggle.swatch, toggle.tooltip,
+                                secondary=toggle.parent is not None)
+                if toggle.key == ORBIT_TOGGLE_KEY:
+                    frame.add_layer(ORBIT_CONNECT_LINES_KEY, self.orbit_connect_lines_action,
+                                    "Connect points", toggle.gate, None,
+                                    "Draw lines between successive orbit points", secondary=True)
+            frame.layers_button.changed.connect(self._equalize_footers)
 
-    def _equalize_chip_rows(self) -> None:
-        """Side by side, both planes' chip rows take the taller one's height,
-        so the two images stay the same size and line up."""
+    def _equalize_footers(self) -> None:
+        """Side by side, both planes' footers (the orbit strip on one, the
+        Layers row on the other) take the taller one's height, so the two
+        images stay the same size and line up. The strip wraps at narrow
+        widths, so this follows the width."""
         frames = [f for f in self._plane_frames.values() if f.isVisible()]
-        height = max((f.chip_rows_height() for f in frames), default=0)
+        height = max((f.footer_height() for f in frames), default=0)
         for f in self._plane_frames.values():
-            if f.chip_row.minimumHeight() != height:
-                f.chip_row.setMinimumHeight(height)
+            if f.footer.minimumHeight() != height:
+                f.footer.setMinimumHeight(height)
 
     def _sync_mode_controls(self) -> None:
         """Each plane's header: title/accent from its current mode's plane,
@@ -3704,7 +4434,7 @@ class SandboxWindow(QMainWindow):
         for pane, frame in self._plane_frames.items():
             plane = "parameter" if pane.render_mode in PARAMETER_PLANE_MODES else "dynamical"
             frame.set_plane(plane)
-            frame.set_chips_visible(explore)
+            frame.set_footer_visible(explore)
             if coupled:
                 family = PARAMETER_MODE_ORDER if plane == "parameter" else DYNAMICAL_MODE_ORDER
                 groups, titles = [[_mode_segment(m) for m in family]], None
@@ -3722,7 +4452,19 @@ class SandboxWindow(QMainWindow):
             frame.set_strategy_text(*strategy_header_text(
                 pane.render_mode, settings.parameter_strategy,
                 settings.parameter_critical_index))
-        self._equalize_chip_rows()
+        self._equalize_footers()
+        self._sync_targets_editor()
+
+    def _sync_targets_editor(self) -> None:
+        """The Coloring tab shows the Targets editor while the FOCUSED pane is
+        in Targets mode (seed field only for the parameter plane)."""
+        if not hasattr(self, "targets_panel"):
+            return
+        mode = self._focused_pane.render_mode
+        on = mode in TARGETS_MODES
+        self.coloring_panel.show_extra(on)
+        if on:
+            self.targets_panel.set_plane("parameter" if mode == "parameter_targets" else "dynamical")
 
     def _show_about_dialog(self) -> None:
         AboutDialog(self).exec()
@@ -3734,6 +4476,7 @@ class SandboxWindow(QMainWindow):
             return
         self._focused_pane = pane
         self.metadata_header.pane = pane
+        self._sync_targets_editor()
         self._refresh_header()
         self._update_status_bar()
         self._update_pane_focus_styling()
@@ -3757,6 +4500,8 @@ class SandboxWindow(QMainWindow):
             column.setVisible(coupled or pane is self._focused_pane)
         self._sync_mode_controls()
         self._refresh_render_status()
+        if hasattr(self, "toast"):   # the strip moves with the visible dynamical plane
+            self._sync_orbit_panel()
 
     # ---- orbit strip: follows whichever pane is currently dynamical -------------
     def _current_dynamical_pane(self) -> Pane | None:
@@ -3773,10 +4518,40 @@ class SandboxWindow(QMainWindow):
         return None
 
     def _sync_orbit_panel(self) -> None:
+        """The orbit strip follows the dynamical pane: it drives that pane's
+        orbit and sits under that pane's plane. With no dynamical plane
+        showing (Single view on the parameter plane) it is hidden."""
         dynamical_pane = self._current_dynamical_pane()
         self.orbit_panel.setEnabled(dynamical_pane is not None)
         if dynamical_pane is not None:
             self.orbit_panel.set_image_view(dynamical_pane.image_view)
+        # In Single view only the focused pane shows: the strip goes under
+        # it only when that pane is the dynamical one.
+        showing = dynamical_pane is not None and (
+            self.coupled_view_action.isChecked() or dynamical_pane is self._focused_pane)
+        host = self._plane_frames[dynamical_pane] if showing else None
+        for frame in self._plane_frames.values():
+            if frame is not host:
+                frame.attach_strip(None)
+        if host is not None:
+            host.attach_strip(self.orbit_panel)
+        else:
+            self.orbit_panel.setParent(self)
+            self.orbit_panel.hide()
+        self._sync_find_row()
+        self._equalize_footers()
+
+    def focus_orbit_strip(self) -> None:
+        """Ctrl/Cmd+7 (Go to Tab > Orbit): the cursor goes to the strip's z0
+        field. In Single view on the parameter plane there is no strip, and
+        a toast says so."""
+        if self.orbit_panel.isHidden():
+            self.flash_status("No dynamical plane is showing: switch a plane to Escape, "
+                              "Basins or Green's to seed an orbit")
+            return
+        if self.current_workspace() != "explore":
+            self.show_workspace("explore")
+        self.orbit_panel.focus_seed()
 
     # ---- experiment snapshots: File > Save/Open Experiment... -------------------
     # MODAL DIALOGS AREN'T DIRECTLY TESTABLE (QFileDialog blocks on a real
@@ -3889,6 +4664,7 @@ class SandboxWindow(QMainWindow):
         # so every panel that caches a view of the old state needs the
         # same treatment, not a partial refresh.
         self.equation_panel.refresh_from_session()
+        self.targets_panel.refresh_from_session()
         self.facts_panel.refresh()
         self._refresh_header()
         for pane in self.panes:
@@ -3951,7 +4727,7 @@ class SandboxWindow(QMainWindow):
         image = compose_export_image(self.session.map, self.session.param, pane.viewport,
                                      pane.render_mode, self.session.settings,
                                      self.session.render_settings, resolution,
-                                     **(overlay_flags or {}))
+                                     self.session.targets, **(overlay_flags or {}))
         if not image.save(path, "PNG"):
             QMessageBox.critical(self, "Export Image failed", f"could not write {path!r}")
 
@@ -4040,6 +4816,7 @@ class SandboxWindow(QMainWindow):
             self.session.param = a
             self.param_field.set_value(a)
             self.facts_panel.refresh()
+            self.equation_panel.schedule_form_refresh()
             self._refresh_header()
             if clicked_pane.render_mode in PARAMETER_PLANE_MODES:
                 # Triggers _on_mode_changed, which itself renders -- so
@@ -4102,6 +4879,7 @@ class SandboxWindow(QMainWindow):
         self.session.param = a
         self.param_field.set_value(a)
         self.facts_panel.refresh()
+        self.equation_panel.schedule_form_refresh()
         self._refresh_header()
         for pane in self.panes:
             if pane.render_mode in PARAMETER_PLANE_MODES:
@@ -4134,13 +4912,14 @@ class SandboxWindow(QMainWindow):
 
     # ---- orbit seed z0: field commit mirrors a dynamical-plane click exactly ----
     def _on_z0_field_committed(self, z0: complex) -> None:
-        # Acts on the FOCUSED pane -- same gate _seed_orbit_at itself uses
-        # -- orbit tracking is a dynamical-plane concept; committing a z0
-        # while the focused pane is looking at the parameter plane is
-        # silently a no-op, matching what clicking the (nonexistent, on
-        # that plane) orbit target would also do.
-        pane = self._focused_pane
-        if pane.render_mode in PARAMETER_PLANE_MODES:
+        # Acts on the pane the orbit strip drives (the dynamical one, the
+        # focused pane when it qualifies -- _current_dynamical_pane): the
+        # field sits in that strip, under that plane. Orbit tracking is a
+        # dynamical-plane concept; with no dynamical plane this is silently
+        # a no-op, matching what clicking the (nonexistent, on that plane)
+        # orbit target would also do.
+        pane = self._current_dynamical_pane()
+        if pane is None or pane.render_mode in PARAMETER_PLANE_MODES:
             return
         pane.image_view.orbit_tracker.seed(self.session.map, self.session.param, z0)
         pane.image_view.orbit_changed.emit()
@@ -4152,9 +4931,9 @@ class SandboxWindow(QMainWindow):
         # unchanged (a harmless re-set to the same value) and clear
         # deliberately does nothing here (see this connection's own
         # comment in _build_ui for why the field outlives Clear). The z0
-        # field describes the FOCUSED pane specifically -- an orbit change
-        # on the OTHER, unfocused pane does not steal the field's display.
-        if pane is not self._focused_pane:
+        # field describes the pane the orbit strip drives -- an orbit change
+        # on the other pane does not steal the field's display.
+        if pane is not self._current_dynamical_pane():
             return
         state = pane.image_view.orbit_tracker.state
         if state is not None:
@@ -4276,11 +5055,12 @@ class SandboxWindow(QMainWindow):
 
     def _on_workspace_changed(self, key: str) -> None:
         """Explore-only controls hide while another workspace shows: Coupled |
-        Single, the overlay chips, and the plane-specific dock tabs (the
-        Equation tab stays: a module may use the map)."""
+        Single, each plane's footer (Layers ▾ and the orbit strip), and the
+        plane-specific dock tabs (the Equation tab stays: a module may use
+        the map)."""
         explore = key == "explore"
         self.top_bar.view_switch.setVisible(explore)
-        plane_tabs = (self.rendering_tab, self.coloring_tab, self.orbit_tab)
+        plane_tabs = (self.rendering_tab, self.coloring_tab)
         if not explore and self.settings_dock.current_widget() in plane_tabs:
             self.settings_dock.set_current_widget(self.equation_tab)
         for widget in plane_tabs:
@@ -4336,12 +5116,19 @@ class SandboxWindow(QMainWindow):
 
     def go_to_destinations(self) -> list[tuple[str, Callable[[], None]]]:
         """What Ctrl+1..9 jump to, in order: the sidebar's tabs, then the
-        dock's tabs, then (when a module registered one) the next workspace."""
+        dock's built-in tabs, the orbit strip's z0 field ("Orbit"), any
+        module dock tabs, then (when a module registered one) the next
+        workspace."""
         out: list[tuple[str, Callable[[], None]]] = []
         for dock in (self.sidebar, self.settings_dock):
             for i in range(dock.count()):
                 widget = dock.widget(i)
                 out.append((dock.tab_text(i), lambda d=dock, w=widget: d.reveal(w)))
+                if widget is self.coloring_tab:
+                    # The orbit strip is not a tab any more (artboard D): its
+                    # shortcut, right after the built-in dock tabs (Ctrl/Cmd+7,
+                    # as before), puts the cursor in the strip's z0 field.
+                    out.append(("Orbit", self.focus_orbit_strip))
         if len(self._workspace_keys) > 1:
             out.append(("Switch Workspace", self.cycle_workspace))
         return out
@@ -4491,6 +5278,10 @@ class SandboxWindow(QMainWindow):
         settings = self.session.settings
         save_parameter_strategy(name, settings.parameter_strategy,
                                 settings.parameter_critical_index)
+        # Likewise the Targets settings, when a pane is showing them: they
+        # become the family's own preset (Presets ▾ > Family preset).
+        if any(p.render_mode in TARGETS_MODES for p in self.panes):
+            save_targets_preset(name, self.session.targets)
 
     def _on_family_renamed(self, old_name: str, new_name: str) -> None:
         rename_family_meta(old_name, new_name)
@@ -4610,7 +5401,9 @@ class SandboxWindow(QMainWindow):
                           cdx.CancelToken(), self.session.cache,
                           self.session.settings.greens_potential,
                           self.session.settings.parameter_strategy,
-                          self.session.settings.parameter_critical_index)
+                          self.session.settings.parameter_critical_index,
+                          self.session.targets)
+        self.render_start_count += 1
         # Bound methods, not lambdas: PySide resolves `self` (this window,
         # a QObject on the GUI thread) as the receiver and correctly
         # queues delivery across threads -- see RenderSignals' docstring.
@@ -4651,7 +5444,43 @@ class SandboxWindow(QMainWindow):
             return
         pane.image_view.set_image(payload, buffer_viewport)
         self._set_render_stage(pane, None)
+        self.toast.clear(TOAST_RENDER_ERROR)
+        self._report_target_conflicts(pane, payload)
         self._update_status_bar()
+
+    def _report_target_conflicts(self, pane: Pane, payload) -> None:
+        """A Targets render where two rows matched one pixel says so: the
+        first row won there."""
+        if pane.render_mode not in TARGETS_MODES:
+            return
+        n = int(getattr(payload, "conflicts", 0))
+        self.last_target_conflicts = n
+        if n:
+            self.toast.show_message(
+                f"Targets: two rows matched at {n} pixel{'s' if n != 1 else ''} -- the first "
+                "row wins there", kind="warning", key=TOAST_TARGET_CONFLICTS)
+        else:
+            self.toast.clear(TOAST_TARGET_CONFLICTS)
+
+    def recolor_targets(self) -> None:
+        """Repaints every Targets pane from its cached label image: a colour,
+        label or shading change. Never a render."""
+        for pane in self.panes:
+            if pane.render_mode in TARGETS_MODES:
+                pane.image_view.recolor()
+
+    def _on_targets_changed(self, compute: bool) -> None:
+        """The Targets panel edited session.targets. A compute change
+        (seed, values, match, tolerance) re-renders the Targets panes -- a
+        repeat of an earlier setting is a cache hit; anything else only
+        recolours."""
+        if compute:
+            for pane in self.panes:
+                if pane.render_mode in TARGETS_MODES:
+                    self._debounce_timers[pane].stop()
+                    self._start_render(pane)
+        else:
+            self.recolor_targets()
 
     def _on_render_failed(self, request_id: int, message: str) -> None:
         pane = self._pane_for_render_id(request_id)
@@ -4665,12 +5494,16 @@ class SandboxWindow(QMainWindow):
         if not shiboken6.isValid(self):
             return   # the window itself is already torn down
         self._set_render_stage(pane, None)
-        self.statusBar().showMessage(f"render failed: {message}")
+        # Stays until dismissed (×) or the next successful render.
+        self.toast.show_message(f"Render failed: {message}", sticky=True, kind="error",
+                                key=TOAST_RENDER_ERROR)
 
     # ---- top bar: map chip and render status ----------------------------------------
     def _refresh_header(self) -> None:
         self.metadata_header.refresh()
         self._refresh_map_chip()
+        self._refresh_dock_summary()
+        self._refresh_found()
         self._this_map_dirty = True
         self._refresh_this_map()
 
@@ -4699,15 +5532,25 @@ class SandboxWindow(QMainWindow):
         return rows
 
     def flash_status(self, text: str, ms: int = STATUS_FLASH_MS) -> None:
-        """A transient status-bar message ("Loaded newton3") shown ahead of
-        the scale/cursor readout, which it never replaces."""
-        self._status_flash = text
-        self._status_flash_timer.start(ms)
-        self._render_status_bar()
+        """A transient message ("Loaded newton3"): a toast that fades after
+        ~3 s. (The status bar itself holds only the cursor readout.)"""
+        self.toast.show_message(text, ms)
 
-    def _clear_status_flash(self) -> None:
-        self._status_flash = ""
-        self._render_status_bar()
+    def _on_toast_dismissed(self, key: str) -> None:
+        if key == TOAST_PRECISION:
+            self._precision_dismissed = True   # until the view leaves the floor and returns
+
+    def _refresh_dock_summary(self) -> None:
+        """The collapsed dock's line: the typeset f(z) and the value of a."""
+        if not hasattr(self, "dock_formula"):
+            return
+        formula = self.session.map.to_formula()
+        if not self.dock_formula.set_source(formula):
+            self.dock_formula.set_source("")
+        self.dock_formula.setToolTip(formula)
+        amber = theme.current.amber
+        self.dock_param_label.setText(
+            f'<span style="color:{amber}">a</span> = {format_readout_complex(self.session.param)}')
 
     def map_display_name(self) -> str:
         """The family name while the map is still exactly a library entry,
@@ -4760,7 +5603,9 @@ class SandboxWindow(QMainWindow):
         self.sidebar.show()
         self.settings_dock.show()
         self.sidebar.set_collapsed(False)
-        self.settings_dock.set_collapsed(False)
+        # Artboard D: the bottom dock starts as its one-line summary; a
+        # summary button expands it to that tab.
+        self.settings_dock.set_collapsed(True)
         self._apply_default_dock_sizes()
         # Dock sizes only stick once the window has been laid out; a window
         # not shown yet gets them again from its first showEvent.
@@ -4768,7 +5613,8 @@ class SandboxWindow(QMainWindow):
 
     def _apply_default_dock_sizes(self) -> None:
         self.resizeDocks([self.sidebar], [SIDEBAR_DEFAULT_WIDTH], Qt.Orientation.Horizontal)
-        self.resizeDocks([self.settings_dock], [SETTINGS_DOCK_DEFAULT_HEIGHT], Qt.Orientation.Vertical)
+        if not self.settings_dock.is_collapsed():
+            self.resizeDocks([self.settings_dock], [SETTINGS_DOCK_DEFAULT_HEIGHT], Qt.Orientation.Vertical)
         half = max(1, self.view_splitter.width() // 2)
         self.view_splitter.setSizes([half, half])
 
@@ -4807,12 +5653,14 @@ class SandboxWindow(QMainWindow):
         splitter = settings.value("splitter")
         if splitter is not None:
             self.view_splitter.restoreState(splitter)
-        for dock, key in ((self.sidebar, "sidebar"), (self.settings_dock, "dock")):
+        # A fresh install: the sidebar open, the bottom dock its summary line.
+        for dock, key, default in ((self.sidebar, "sidebar", "false"),
+                                   (self.settings_dock, "dock", "true")):
             tab = settings.value(f"{key}/tab")
             for i in range(dock.count()):
                 if dock.tab_text(i) == tab:
                     dock.set_current_index(i)
-            dock.set_collapsed(str(settings.value(f"{key}/collapsed", "false")).lower() == "true")
+            dock.set_collapsed(str(settings.value(f"{key}/collapsed", default)).lower() == "true")
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -4835,51 +5683,85 @@ class SandboxWindow(QMainWindow):
             self._sidebar_auto_collapsed = False
             self.sidebar.set_collapsed(False)
 
-    # ---- status bar: scale + precision-floor warning ----------------------------
+    # ---- status bar (cursor readout) + precision-floor warning (a toast) ----------
     def _update_status_bar(self) -> None:
-        # Deliberately the EXPENSIVE half (constructs a cdx.Renderer just
-        # to read precision_floor) -- called only at discrete state-change
-        # points (viewport/settings/mode changes, a completed render),
-        # never per mouse-move event. The cheap, per-mouse-move half lives
-        # in _on_cursor_readout_changed below; both write into
-        # _status_base_message/_status_cursor_text and _render_status_bar
-        # combines them, so neither overwrites the other's half of the
-        # displayed message. One shared status bar describes the FOCUSED
-        # pane specifically (see _set_focused_pane, _on_viewport_changed,
-        # _on_mode_changed) -- not a per-pane status bar of its own.
+        """The precision-floor check for the FOCUSED pane. Deliberately the
+        EXPENSIVE half (constructs a cdx.Renderer just to read
+        precision_floor) -- called only at discrete state-change points
+        (viewport/settings/mode changes, a completed render), never per
+        mouse-move event; the cursor readout is _on_cursor_readout_changed.
+
+        Artboard D keeps the status bar to the cursor readout, so the
+        warning is a toast: at the floor it stays until dismissed or the
+        view zooms back out; approaching it, it fades. Each fires once per
+        crossing into that state, not on every pan."""
+        if not hasattr(self, "toast"):
+            return   # still building the window
         vp = self._focused_pane.viewport
         renderer = cdx.Renderer(map=cdx.Map.custom(self.session.map, self.session.param),
                                 viewport=vp, settings=self.session.render_settings)
         floor = renderer.precision_floor
-
-        message = f"scale = {vp.scale:.6e}"
+        self._status_scale = vp.scale
         if vp.scale <= floor:
-            message += (f"   ⚠ AT the precision floor ({floor:.3e}) -- "
-                        "neighbouring pixels are rounding to the same double; "
-                        "this image is degenerate")
+            state = "at"
+            text = (f"⚠ At the precision floor ({floor:.3e}): neighbouring pixels round to "
+                    "the same double, so this image is degenerate")
         elif vp.scale <= floor * PRECISION_WARN_MULTIPLE:
-            message += f"   ⚠ approaching the precision floor ({floor:.3e})"
-        self._status_base_message = message
+            state = "near"
+            text = f"⚠ Approaching the precision floor ({floor:.3e})"
+        else:
+            state, text = "", ""
+        self.precision_warning = text
+        if state != self._precision_state:
+            self._precision_state = state
+            if not state:
+                self._precision_dismissed = False
+                self.toast.clear(TOAST_PRECISION)
+            elif not self._precision_dismissed:
+                self.toast.show_message(text, sticky=state == "at", kind="warning",
+                                        key=TOAST_PRECISION)
         self._render_status_bar()
 
     def _on_pane_hover(self, pane: Pane, inside: bool) -> None:
+        """The controls hint for the pane under the cursor, as a toast --
+        shown on entering a pane, not again for PANE_HINT_REPEAT_S."""
         if inside:
-            self.pane_hint_label.setText(
-                pane_hint(pane.render_mode, coupled=self.coupled_view_action.isChecked()))
-            self._pane_hint_timer.start()
+            hint = pane_hint(pane.render_mode, coupled=self.coupled_view_action.isChecked())
+            self.pane_hint = hint
+            now = time.monotonic()
+            last = self._pane_hint_shown.get(hint)
+            if last is None or now - last > PANE_HINT_REPEAT_S:
+                self._pane_hint_shown[hint] = now
+                self.toast.show_message(hint, PANE_HINT_MS, key=TOAST_PANE_HINT)
+                self._pane_hint_timer.start()
         else:
-            self.pane_hint_label.clear()
+            self.pane_hint = ""
+            self.toast.clear(TOAST_PANE_HINT)
             self._pane_hint_timer.stop()
+
+    def _on_target_fate(self, text: str) -> None:
+        if hasattr(self, "info_panel"):
+            self.info_panel.set_fate(text)
 
     def _on_cursor_readout_changed(self, text: str) -> None:
         self._status_cursor_text = text
         self._render_status_bar()
 
     def _render_status_bar(self) -> None:
-        text = f"{self._status_base_message}   {self._status_cursor_text}" \
-            if self._status_cursor_text else self._status_base_message
-        flash = getattr(self, "_status_flash", "")
-        self.statusBar().showMessage(f"{flash}   ·   {text}" if flash else text)
+        """Left: the cursor's coordinates (nothing when it is off the planes)."""
+        if not hasattr(self, "cursor_label"):
+            return
+        self.cursor_label.setText(self._status_cursor_text)
+        scale = getattr(self, "_status_scale", None)
+        self.cursor_label.setToolTip(f"Focused plane: scale = {scale:.6e}" if scale else "")
+
+    def status_text(self) -> str:
+        """What the status bar shows: the cursor readout and the controls hint."""
+        return f"{self.cursor_label.text()}   {self.controls_hint_button.text()}".strip()
+
+    @staticmethod
+    def _controls_hint_text(platform: str | None = None) -> str:
+        return "⌘? controls" if controls.is_mac(platform) else "Ctrl+? controls"
 
     # ---- shutdown ------------------------------------------------------------------
     def closeEvent(self, event) -> None:
@@ -4897,6 +5779,8 @@ class SandboxWindow(QMainWindow):
             for task in pane.pending_tasks.values():
                 task.cancel.cancel()
         self.thumbnailer.shutdown()
+        if getattr(self, "_finder_cancel", None) is not None:
+            self._finder_cancel.cancel()
         for panel in self._extra_panels:
             shutdown = getattr(panel, "shutdown", None)
             if callable(shutdown):

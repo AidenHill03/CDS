@@ -36,7 +36,7 @@ from typing import Any
 import numpy as np
 
 from . import _approx_kernel as _kernel
-from . import dynamics
+from . import dynamics, prescribed
 from .dynamics import Cancelled
 
 
@@ -77,6 +77,7 @@ _DEFAULTS: dict[str, Any] = dict(
     unresolved_color=(0.30, 0.30, 0.30),
     output_image="",
     verbose=False,
+    fixed_points=None,
 )
 
 
@@ -164,6 +165,10 @@ def parse_options(**kwargs) -> dict[str, Any]:
         if o[name] is not None:
             o[name] = int(o[name])
     o["runge_shift"] = complex(o["runge_shift"])
+    try:
+        o["fixed_points"] = prescribed.parse_fixed_points(o["fixed_points"])
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"Invalid value for fixed_points: {err}") from None
     o["verbose"] = bool(o["verbose"])
     o["output_image"] = str(o["output_image"] or "")
     return o
@@ -793,6 +798,35 @@ def image_to_basins(image, progress=None, should_cancel=None, **options):
     stage(f"Trapping disks (deg S = {poles.size})")
     trap_radii, n, trap = trapping_disks(S, poles, residues, targets, centers, scale, spacing,
                                          opts["inner_iterations"])
+
+    # ---- prescribed fixed points (prescribed.py) ------------------------
+    # A linear change to (c, res) at the n just found; then the traps -- and
+    # below, the whole certificate -- are redone on the corrected S at that
+    # same n (the constraints were solved for it). Skipped entirely without
+    # constraints, so unconstrained builds are bit-for-bit unchanged.
+    constrained = None
+    if opts["fixed_points"]:
+        stage("Prescribed fixed points")
+        order = min(2 * int(min_nodes), int(opts["anchor_degree"]) - 1) + 1
+        correction = prescribed.solve(opts["fixed_points"], lambda z: S.derivs(np.asarray(z, complex)),
+                                      poles, d, n, origin, scale, x_edges, y_edges, centers,
+                                      moments=order - 1)
+        residues = residues + correction.residue_delta
+        shift = shift + correction.shift_delta
+        S = _RungeFn(poles, residues, shift)
+        constrained = dict(correction=correction, inner_iterations=n, traps_certified=True, lost="",
+                           margin=None)
+        center_error = np.abs(S(centers) - targets) + trap["noise"]
+        constrained["margin"] = float(np.max(center_error / trap["base_radius"]))
+        try:
+            trap_radii, n, trap = trapping_disks(S, poles, residues, targets, centers, scale, spacing, n)
+        except RuntimeError as err:
+            constrained["traps_certified"] = False
+            reason = str(err).split(" - ", 1)[-1]
+            if constrained["margin"] >= 1:
+                reason = (f"margin exceeded by {constrained['margin']:.3g}x: |S - target| at the trap "
+                          f"centres is {constrained['margin']:.3g} times the trap's base radius")
+            constrained["lost"] = f"trapping disks not established ({reason})"
     r = BasinMap(poles, residues, shift, d, n, origin, scale)
 
     fixed_points = centers.copy()
@@ -825,7 +859,10 @@ def image_to_basins(image, progress=None, should_cancel=None, **options):
             fixed_point=complex(fixed_points[j]), fixed_point_residual=float(fp_res[j]), **fp[j]))
 
     certificate = None
-    if opts["certify"]:
+    # Without trapping disks for the corrected S there is nothing to certify
+    # against: the old traps describe a different map. Never show those.
+    traps_lost = constrained is not None and not constrained["traps_certified"]
+    if opts["certify"] and not traps_lost:
         stage("Certifying basin cells (Taylor enclosures of S)")
         k = opts["certificate_subdivision"]
         xs, ys, (row0, col0) = dynamics.certification_grid(x_edges, y_edges, poles, opts["certificate_margin"], k)
@@ -858,7 +895,7 @@ def image_to_basins(image, progress=None, should_cancel=None, **options):
     method = opts["critical_method"]
     if method == "auto":
         method = "aberth" if opts["certify"] else "pencil"
-    if opts["critical_check_max_degree"] == 0:
+    if opts["critical_check_max_degree"] == 0 or traps_lost:
         method = "none"
     if method == "aberth" and certificate is None:
         raise ValueError("critical_method='aberth' needs certify=True.")
@@ -883,7 +920,9 @@ def image_to_basins(image, progress=None, should_cancel=None, **options):
         critical["verdict"] = ("not verified: the eigenvalue check has no completeness count"
                                if critical["performed"] else "not checked")
     else:
-        critical = dict(performed=False, method="none", status="skipped (not requested).",
+        critical = dict(performed=False, method="none",
+                        status=("skipped (the corrected S has no certified traps)." if traps_lost
+                                else "skipped (not requested)."),
                         fatou_set_verified=False, verdict="not checked")
 
     dyn = dict(
@@ -895,7 +934,14 @@ def image_to_basins(image, progress=None, should_cancel=None, **options):
         fatou_verdict=critical.get("verdict", "not checked"),
     )
 
+    prescribed_info = None
+    if constrained is not None:
+        prescribed_info = _prescribed_report(r, opts["fixed_points"], constrained, certificate, critical,
+                                             x_edges, y_edges, target_labels, fixed_points, opts["certify"])
+    dyn["prescribed"] = prescribed_info
+
     info = dict(
+        prescribed=prescribed_info,
         runge=S, poles=poles, residues=residues, constant=shift, rational_degree=poles.size,
         polynomial_degree=d, map_degree=poles.size * float(d) ** n, inner_iterations=n,
         anchor_origin=origin, anchor_scale=scale, runge_targets=targets, trap_centers=centers,
@@ -921,6 +967,62 @@ def image_to_basins(image, progress=None, should_cancel=None, **options):
     if progress is not None:
         progress("Done")
     return r, info
+
+
+def _prescribed_report(r, constraints, constrained, certificate, critical, x_edges, y_edges,
+                       target_labels, attracting_points, certify):
+    """What each prescribed point turned out to be in the final r, and
+    whether the certificate survived the correction."""
+    cm = r.cdx_composed()
+    corr = constrained["correction"]
+    rows = []
+    for i, c in enumerate(constraints):
+        region = prescribed.region_at(c.p, x_edges, y_edges, target_labels)
+        own = attracting_points[region - 1] if region else None
+        row = prescribed.classify_point(cm, c, region, own)
+        cell = None
+        if certificate is not None:
+            xs, ys = certificate["x_edges"], certificate["y_edges"]
+            col = np.searchsorted(xs, c.p.real) - 1
+            rw = np.searchsorted(-ys, -c.p.imag) - 1
+            if 0 <= rw < certificate["cell_labels"].shape[0] and 0 <= col < certificate["cell_labels"].shape[1]:
+                cell = int(certificate["cell_labels"][rw, col])
+        # Short (a table column): a repelling fixed point is in the Julia set;
+        # otherwise its certified cell's basin when there is one, else the
+        # target region it sits in.
+        if row["kind"] == "repelling":
+            basin = "Julia set"
+        elif cell:
+            basin = f"basin {cell}"
+        else:
+            basin = f"region {region}" if region else ("region edge" if region == 0 else "outside image")
+        row.update(p=c.p, lam=c.lam, region=region, certified_cell=cell, basin=basin,
+                   correction=corr.rows[i]["correction"], w=corr.rows[i]["w"],
+                   lam_error=(abs(row["r_prime"] - c.lam) if c.lam is not None else None))
+        rows.append(row)
+    # Met: checked on the composed map itself, not on the linear system (an
+    # ill-conditioned but accepted system can solve to a poor r).
+    for row in rows:
+        tol_p = 1e-10 * max(1.0, abs(row["p"]))
+        row["met"] = bool(row["r_minus_p"] <= tol_p and
+                          (row["lam"] is None or row["lam_error"] <= 1e-8 * max(1.0, abs(row["lam"]))))
+    unmet = [str(k) for k, row in enumerate(rows, 1) if not row["met"]]
+    if not constrained["traps_certified"]:
+        outcome, lost = "certificate lost", constrained["lost"]
+    elif certify and not critical.get("fatou_set_verified", False):
+        outcome, lost = "certificate lost", f"Fatou set not verified ({critical.get('verdict', 'not checked')})"
+    else:
+        outcome, lost = "still certified", ""
+    met = ("constraints satisfied" if not unmet else
+           f"constraint{'s' if len(unmet) > 1 else ''} {', '.join(unmet)} NOT met to tolerance")
+    if outcome == "still certified":
+        what = (f"{met}; traps, cells and critical values all re-proved for the corrected S" if certify
+                else f"{met}; trapping disks re-proved for the corrected S (cell certificate not run)")
+    else:
+        what = f"{met}, certificate lost: {lost}"
+    return dict(outcome=outcome, message=what, all_met=not unmet, rows=rows, condition=corr.condition,
+                sup_delta_S=corr.sup_delta_S, sample_count=corr.sample_count,
+                anchor_margin=constrained["margin"], inner_iterations=constrained["inner_iterations"])
 
 
 # --------------------------------------------------------------------------
@@ -982,6 +1084,17 @@ def report(info):
     else:
         L.append(f"Critical   {crit['status']}")
     L.append(f"Fatou set  equal to the union of the {deg['F']} basins (paper, Remark 2.12): {dyn['fatou_verdict']}")
+    pr = dyn.get("prescribed")
+    if pr:
+        L.append(f"Prescribed {len(pr['rows'])} fixed point(s): S corrected by a minimum-norm change (sup |dS| = "
+                 f"{pr['sup_delta_S']:.2e} over {pr['sample_count']} samples, condition {pr['condition']:.1e}); "
+                 f"{pr['outcome']}: {pr['message']}")
+        for k, row in enumerate(pr["rows"], 1):
+            lam = "" if row["lam"] is None else f", asked r' = {_cfmt(row['lam'])} (error {row['lam_error']:.1e})"
+            L.append(f"           {k}. p = {_cfmt(row['p'])}: |r(p)-p| = {row['r_minus_p']:.1e}, "
+                     f"r'(p) = {_cfmt(row['r_prime'])} ({row['kind']}){lam}, {row['basin']}, "
+                     f"branch correction |w - S(p)| = {row['correction']:.2e}"
+                     + (f"  WARNING: {row['warning']}" if row["warning"] else ""))
     L.append(f"Render     {info['basin_labels'].shape[1]}x{info['basin_labels'].shape[0]} grid, "
              f"{100 * info['unresolved_fraction']:.2f}% not captured within {info['max_iterations']} iterations")
     if info["core_sample_count"] > 0:

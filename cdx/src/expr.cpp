@@ -2,6 +2,7 @@
 // cdx/expr.cpp -- recursive-descent parser + stack-machine evaluator.
 // =============================================================================
 #include "cdx/expr.hpp"
+#include "cdx/text.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -29,7 +30,7 @@ struct Parser {
         : src(s), code(c), consts(k) {}
 
     void skip_ws() {
-        while (pos < src.size() && std::isspace(static_cast<unsigned char>(src[pos]))) ++pos;
+        while (pos < src.size() && ascii_space(src[pos])) ++pos;
     }
     bool eof() { skip_ws(); return pos >= src.size(); }
     char peek() { skip_ws(); return pos < src.size() ? src[pos] : '\0'; }
@@ -111,6 +112,7 @@ struct Parser {
         if (pos >= src.size()) return fail("unexpected end of expression");
 
         const char c = src[pos];
+        const std::size_t c_at = pos;
 
         // parenthesised sub-expression
         if (c == '(') {
@@ -121,7 +123,7 @@ struct Parser {
         }
 
         // number literal (optionally followed by 'i')
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') {
+        if (ascii_digit(c) || c == '.') {
             const char* start = src.c_str() + pos;
             char* end = nullptr;
             const double v = std::strtod(start, &end);
@@ -138,10 +140,10 @@ struct Parser {
         }
 
         // identifier: variable, imaginary unit, constant, or function
-        if (std::isalpha(static_cast<unsigned char>(c))) {
+        if (ascii_alpha(c)) {
             const std::size_t start = pos;
             while (pos < src.size() &&
-                   std::isalnum(static_cast<unsigned char>(src[pos]))) ++pos;
+                   ascii_alnum(src[pos])) ++pos;
             const std::string id = src.substr(start, pos - start);
 
             if (id == "z")  { push(Op::PushZ); return true; }
@@ -178,7 +180,7 @@ struct Parser {
             return true;
         }
 
-        return fail(std::string("unexpected character '") + c + "'");
+        return fail("unexpected character '" + char_at(src, c_at) + "'");
     }
 };
 

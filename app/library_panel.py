@@ -227,6 +227,16 @@ def _icon_for(name: str) -> QIcon:
     return _placeholder_icon()
 
 
+def built_form_text(entry) -> str:
+    """'built from zeros & poles' / 'built from poles & residues' for a
+    family made with those builders (it keeps that form), else ''."""
+    from app.forms import spec_from_json
+    spec = spec_from_json(entry.authored_form) if entry is not None else None
+    if spec is None:
+        return ""
+    return "built from zeros & poles" if spec.form == "factored" else "built from poles & residues"
+
+
 def _plain_formula(formula: str) -> str:
     """The formula as linear Unicode (H₅(z), z²) for search -- so typing what
     the typeset display shows finds it."""
@@ -477,6 +487,10 @@ class LibraryPanel(QWidget):
         item = self._item_for(name)
         return item.data(_ICON_ROLE) if item is not None else None
 
+    def detail_title(self) -> str:
+        """The selected entry's title line (for tests)."""
+        return self._formula_label.text()
+
     def entry_names(self) -> list[str]:
         """The entries in list order (section headers excluded)."""
         return [self._list.item(r).data(_NAME_ROLE) for r in range(self._list.count())
@@ -589,7 +603,8 @@ class LibraryPanel(QWidget):
         else:
             entry = self.session.library.find(name)
             formula = entry.to_formula() if entry is not None else ""
-            self._formula_label.setText(f"{name}:")
+            built = built_form_text(entry)
+            self._formula_label.setText(f"{name} · {built}:" if built else f"{name}:")
             self._formula_view.set_source(formula)
             self._formula_view.setToolTip(formula)
             self._notes_edit.setPlainText(entry.notes if entry is not None else "")

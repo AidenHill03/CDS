@@ -473,7 +473,14 @@ std::string fmt_linear_factor(Cplx location) {
 }
 }  // namespace
 
+void RationalMap::set_authored_form(std::string f) {
+    for (char& c : f)
+        if (c == '\n' || c == '\r') c = ' ';
+    authored_form_ = std::move(f);
+}
+
 void RationalMap::add_pole_at(Cplx location) {
+    authored_form_.clear();
     if (!pq_) {
         throw std::logic_error(
             "RationalMap::add_pole_at: only valid for a P/Q-backed map (is_pq_backed()) -- "
@@ -497,6 +504,7 @@ void RationalMap::add_pole_at(Cplx location) {
 }
 
 void RationalMap::add_zero_at(Cplx location) {
+    authored_form_.clear();
     if (!pq_) {
         throw std::logic_error(
             "RationalMap::add_zero_at: only valid for a P/Q-backed map (is_pq_backed()) -- "
@@ -632,6 +640,150 @@ Cplx RationalMap::deriv(Cplx z, Cplx a) const {
                ipow(d, t.order + 1);
     }
     return sum;
+}
+
+// -----------------------------------------------------------------------------
+// Forward-mode (dual-number) evaluation of a P/Q coefficient in the active
+// parameter: (value, d value / d name). Exact -- a coefficient is a sum of
+// products of parameters and constants (see ParamExpr).
+namespace {
+std::pair<Cplx, Cplx> dual_eval(const ParamExpr& e, const std::map<std::string, Cplx>& params,
+                                const std::string& name) {
+    using K = ParamExpr::Kind;
+    switch (e.kind) {
+        case K::Const: return {e.value, Cplx(0.0, 0.0)};
+        case K::Param: {
+            auto it = params.find(e.name);
+            const Cplx v = it == params.end() ? Cplx(0.0, 0.0) : it->second;
+            return {v, (!name.empty() && e.name == name) ? Cplx(1.0, 0.0) : Cplx(0.0, 0.0)};
+        }
+        case K::Add: {
+            auto l = dual_eval(*e.lhs, params, name), r = dual_eval(*e.rhs, params, name);
+            return {l.first + r.first, l.second + r.second};
+        }
+        case K::Sub: {
+            auto l = dual_eval(*e.lhs, params, name), r = dual_eval(*e.rhs, params, name);
+            return {l.first - r.first, l.second - r.second};
+        }
+        case K::Mul: {
+            auto l = dual_eval(*e.lhs, params, name), r = dual_eval(*e.rhs, params, name);
+            return {l.first * r.first, l.first * r.second + l.second * r.first};
+        }
+        case K::Neg: {
+            auto l = dual_eval(*e.lhs, params, name);
+            return {-l.first, -l.second};
+        }
+    }
+    return {Cplx(0.0, 0.0), Cplx(0.0, 0.0)};
+}
+
+// p, p', p'' at z for ascending coefficients c (Horner).
+void horner2(const std::vector<Cplx>& c, Cplx z, Cplx& p, Cplx& dp, Cplx& ddp) {
+    p = dp = ddp = Cplx(0.0, 0.0);
+    for (std::size_t k = c.size(); k-- > 0;) {
+        ddp = ddp * z + 2.0 * dp;
+        dp = dp * z + p;
+        p = p * z + c[k];
+    }
+}
+}  // namespace
+
+MapJet RationalMap::jet(Cplx z, Cplx a) const {
+    MapJet j;
+    if (pq_) {
+        const auto params = pq_binding(pq_param_, a);
+        std::vector<Cplx> P, Pa, Q, Qa;
+        for (const auto& c : pq_->P.coeffs) {
+            auto d = dual_eval(*c, params, pq_param_);
+            P.push_back(d.first);
+            Pa.push_back(d.second);
+        }
+        for (const auto& c : pq_->Q.coeffs) {
+            auto d = dual_eval(*c, params, pq_param_);
+            Q.push_back(d.first);
+            Qa.push_back(d.second);
+        }
+        Cplx p, p1, p2, q, q1, q2, pa, pa1, pa2, qa, qa1, qa2;
+        horner2(P, z, p, p1, p2);
+        horner2(Q, z, q, q1, q2);
+        horner2(Pa, z, pa, pa1, pa2);
+        horner2(Qa, z, qa, qa1, qa2);
+        if (q == Cplx(0.0, 0.0)) return j;
+        const Cplx q_2 = q * q, q_3 = q_2 * q;
+        const Cplx num1 = p1 * q - p * q1;          // f_z  = num1 / q^2
+        const Cplx num_a = pa * q - p * qa;         // f_a  = num_a / q^2
+        j.f = p / q;
+        j.fz = num1 / q_2;
+        j.fzz = (p2 * q - p * q2) / q_2 - 2.0 * q1 * num1 / q_3;
+        j.fa = num_a / q_2;
+        j.fza = (pa1 * q + pa * q1 - p1 * qa - p * qa1) / q_2 - 2.0 * q1 * num_a / q_3;
+        j.ok = true;
+        return j;
+    }
+    Cplx f(0.0, 0.0), fz(0.0, 0.0), fzz(0.0, 0.0), fa(0.0, 0.0), fza(0.0, 0.0);
+    // c a^q z^e: C = c a^q, C' = q c a^(q-1)
+    for (const auto& t : poly_) {
+        if (!t.enabled) continue;
+        const Cplx C = t.effective_coeff(a);
+        const Cplx Ca = t.param_power == 0 ? Cplx(0.0, 0.0)
+                        : t.coeff * static_cast<double>(t.param_power) * ipow(a, t.param_power - 1);
+        const double e = static_cast<double>(t.exponent);
+        if (t.exponent < 0 && z == Cplx(0.0, 0.0)) return j;
+        const Cplx ze = ipow(z, t.exponent);
+        const Cplx ze1 = t.exponent == 0 ? Cplx(0.0, 0.0) : ipow(z, t.exponent - 1);
+        const Cplx ze2 = (t.exponent == 0 || t.exponent == 1) ? Cplx(0.0, 0.0) : ipow(z, t.exponent - 2);
+        f += C * ze;
+        fz += C * e * ze1;
+        fzz += C * e * (e - 1.0) * ze2;
+        fa += Ca * ze;
+        fza += Ca * e * ze1;
+    }
+    // S (z - L)^-m: S = s a^r, L = location or a.
+    for (const auto& t : pole_) {
+        if (!t.enabled) continue;
+        const Cplx S = t.effective_strength(a);
+        const Cplx Sa = t.param_power == 0 ? Cplx(0.0, 0.0)
+                        : t.strength * static_cast<double>(t.param_power) * ipow(a, t.param_power - 1);
+        const Cplx La = t.location_is_param ? Cplx(1.0, 0.0) : Cplx(0.0, 0.0);
+        const Cplx u = z - t.effective_location(a);
+        if (u == Cplx(0.0, 0.0)) return j;
+        const double m = static_cast<double>(t.order);
+        const Cplx um = ipow(u, -t.order), um1 = um / u, um2 = um1 / u;
+        f += S * um;
+        fz += -m * S * um1;
+        fzz += m * (m + 1.0) * S * um2;
+        fa += Sa * um + m * S * La * um1;
+        fza += -m * Sa * um1 - m * (m + 1.0) * S * La * um2;
+    }
+    j = {f, fz, fzz, fa, fza, true};
+    return j;
+}
+
+bool RationalMap::has_parameter() const {
+    if (pq_) {
+        if (pq_param_.empty()) return false;
+        for (const auto* poly : {&pq_->P, &pq_->Q})
+            for (const auto& c : poly->coeffs)
+                if (references_param(c, pq_param_)) return true;
+        return false;
+    }
+    for (const auto& t : poly_)
+        if (t.enabled && t.param_power != 0) return true;
+    for (const auto& t : pole_)
+        if (t.enabled && (t.param_power != 0 || t.location_is_param)) return true;
+    return false;
+}
+
+void RationalMap::fraction(Cplx a, std::vector<Cplx>& N, std::vector<Cplx>& D) const {
+    if (pq_) {
+        const auto params = pq_binding(pq_param_, a);
+        N = eval_coeffs(pq_->P, params);
+        D = eval_coeffs(pq_->Q, params);
+        return;
+    }
+    const ClearedFraction frac = own_fraction(poly_, pole_, a);
+    N = frac.numerator;
+    D = frac.denominator;
 }
 
 // -----------------------------------------------------------------------------
@@ -1696,6 +1848,7 @@ std::string RationalMap::serialize() const {
     o.precision(17);
     o << "map " << name_ << "\n";
     if (!notes_.empty()) o << "notes " << notes_ << "\n";
+    if (!authored_form_.empty()) o << "form " << authored_form_ << "\n";
     if (pq_) {
         // "pq2": full authored-form fidelity (Stage 3) -- the ORIGINAL,
         // possibly multi-parameter source text, which parsed parameter is
@@ -1757,6 +1910,11 @@ bool RationalMap::deserialize(const std::string& text, RationalMap& out,
             std::getline(ls, n);
             if (!n.empty() && n[0] == ' ') n.erase(0, 1);
             out.set_notes(n);
+        } else if (kind == "form") {
+            std::string f;
+            std::getline(ls, f);
+            if (!f.empty() && f[0] == ' ') f.erase(0, 1);
+            out.set_authored_form(f);
         } else if (kind == "poly") {
             PolyTerm t; double re, im; int en;
             if (!(ls >> re >> im >> t.exponent >> t.param_power >> en)) {
@@ -1830,6 +1988,7 @@ bool RationalMap::deserialize(const std::string& text, RationalMap& out,
         // the "map"/"notes" lines, so carry them across explicitly.
         const std::string saved_name = out.name_;
         const std::string saved_notes = out.notes_;
+        const std::string saved_form = out.authored_form_;
         try {
             out = RationalMap::from_expression(pq2_source, active, pq2_fixed, saved_name);
         } catch (const std::invalid_argument& e) {
@@ -1837,6 +1996,7 @@ bool RationalMap::deserialize(const std::string& text, RationalMap& out,
             return false;
         }
         out.notes_ = saved_notes;
+        out.authored_form_ = saved_form;
     }
     error.clear();
     return true;
