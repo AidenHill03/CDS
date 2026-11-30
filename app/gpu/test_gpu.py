@@ -121,7 +121,8 @@ def test_routing() -> None:
 
     near = cdx.Viewport(complex(-0.75, 0), 1.5, 512)
     deep = threshold_viewport(c, 512, 0.5)
-    ok_plan = {"ok": True, "z_terms": 3, "a_terms": 2, "seeds": [0j], "coeffs": [0j, 0j, 1 + 0j]}
+    ok_plan = {"ok": True, "z_terms": 3, "a_terms": 2, "seeds": [0j], "coeffs": [0j, 0j, 1 + 0j],
+               "all_critical": [0j]}
     check(decide("cpu", FakeEngine(), "parameter", near, ok_plan) == Decision("cpu"),
           "setting CPU: the CPU, no reason needed")
     d = decide("auto", None, "parameter", near, ok_plan)
@@ -242,6 +243,34 @@ def test_parity(engine) -> None:
             for kind in kinds:   # the raw engines, as diagnostics
                 p, _ = gpu_parity(engine, m, a, vp, st, mode, kind, strategy, index)
                 report(f"      raw {kind} (not asserted): {p.row()}")
+
+    print("\n  Auto, step-2 modes -- asserted: NaN pattern identical, max rel < 1e-9:")
+    cub = cdx.RationalMap.from_expression("z^3 - 3*z + a", "a", {})
+    nm = cdx.RationalMap.from_expression("0.5*z^2 + a", "a", {})
+    for name, m, a_, mode, (center, scale), tcenter in (
+            ("Green's, Julia z^2 + (-0.12 + 0.75i)", M, complex(-0.12, 0.75), "greens", (0j, 1.5),
+             complex(0.3, 0.05)),
+            ("Green's, Mandelbrot", M, 0j, "parameter_greens", (complex(-0.75, 0), 1.5), complex(0, 1)),
+            ("Green's, z^3 - 3z + a", cub, 0j, "parameter_greens", (0j, 3.0), complex(-2.0, 2.0)),
+            ("L(a), Mandelbrot", M, 0j, "parameter_lyapunov_exponent", (complex(-0.75, 0), 1.5),
+             complex(0, 1)),
+            ("L(a), z^3 - 3z + a", cub, 0j, "parameter_lyapunov_exponent", (0j, 3.0), complex(-2.0, 2.0)),
+            ("L(a), 0.5 z^2 + a", nm, 0j, "parameter_lyapunov_exponent", (complex(-1.0, 0), 3.0),
+             complex(0.0, 0.5)),
+            ("bifurcation, Mandelbrot", M, 0j, "parameter_bifurcation", (complex(-0.75, 0), 1.5),
+             complex(0, 1))):
+        for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
+                          ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
+            from app.session import render_map
+            r = EngineReport()
+            out = render_map(m, a_, vp, st, mode, engine="auto", gpu=engine, report=r)
+            cpu = render_map(m, a_, vp, st, mode)
+            same_nan = np.array_equal(np.isnan(out), np.isnan(cpu))
+            fo, fc = np.nan_to_num(out, nan=0.0), np.nan_to_num(cpu, nan=0.0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                rel = np.where((fo == fc), 0.0, np.abs(fo - fc) / np.maximum(np.abs(fc), 1e-300))
+            check(r.engine == "gpu32fix" and same_nan and rel.max() < AUTO_SMOOTH_REL,
+                  f"{name} · {where}: max rel {rel.max():.1e}, fix-up {100 * r.fixup_fraction:.1f} %")
 
     print("\n  Long-dwell views at the Mandelbrot boundary (raw engines REPORTED; Auto asserted):")
     for center, scale, it in ((SEAHORSE, 1e-1, 200), (SEAHORSE, 1e-3, 500), (SEAHORSE, None, 500),

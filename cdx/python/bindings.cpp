@@ -958,35 +958,20 @@ PYBIND11_MODULE(cdx, m) {
              "interruptible from another thread; on cancellation the (partial) "
              "result should be discarded, not displayed.")
 
-        .def("render_escape_masked",
-             [](const Renderer& r, py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> mask,
-                bool parameter_plane, ParameterStrategy strategy, int critical_index,
-                std::shared_ptr<CancelToken> cancel) {
+        .def("set_pixel_mask",
+             [](Renderer& r, py::object mask) {
+                 if (mask.is_none()) { r.set_pixel_mask(nullptr); return; }
+                 auto arr = mask.cast<py::array_t<std::uint8_t, py::array::c_style>>();
                  const int res = r.viewport().resolution;
-                 if (mask.ndim() != 2 || mask.shape(0) != res || mask.shape(1) != res)
-                     throw std::invalid_argument("mask must be (resolution, resolution) uint8");
-                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
-                 Renderer local = r;
-                 local.set_pixel_mask(mask.data());
-                 Image escaped, labels;
-                 py::array_t<double> arr, escaped_arr;
-                 {
-                     py::gil_scoped_release release;
-                     Image img = parameter_plane
-                         ? local.render_parameter(cp, strategy, critical_index, &escaped)
-                         : local.render_julia(cp, {}, &labels, &escaped);
-                     py::gil_scoped_acquire acquire;
-                     arr = image_to_numpy(std::move(img));
-                     escaped_arr = image_to_numpy(std::move(escaped));
-                 }
-                 return py::make_tuple(arr, escaped_arr);
+                 if (arr.ndim() != 2 || arr.shape(0) != res || arr.shape(1) != res)
+                     throw std::invalid_argument("mask must be a C-contiguous (resolution, resolution) uint8 array");
+                 r.set_pixel_mask(arr.data());
              },
-             py::arg("mask"), py::arg("parameter_plane"),
-             py::arg("strategy") = ParameterStrategy::Slowest, py::arg("critical_index") = 0,
-             py::arg("cancel") = nullptr,
-             "(value, escaped) of render_parameter / render_julia (certified "
-             "polynomial) computed only where mask != 0 -- the GPU engine's "
-             "float64 fix-up. Each computed pixel equals a full render's.")
+             py::arg("mask"), py::keep_alive<1, 2>(),
+             "Fix-up passes (app/gpu): compute only pixels where mask != 0 "
+             "(row 0 at the bottom); the rest stay at each mode's empty value. "
+             "Each computed pixel equals a full render's. None clears it. The "
+             "renderer keeps the array alive.")
         .def("escape_time_plan",
              [](const Renderer& r, bool parameter_plane, ParameterStrategy strategy,
                 int critical_index) {
@@ -1006,6 +991,10 @@ PYBIND11_MODULE(cdx, m) {
                  d["seeds"] = p.seeds;
                  d["unicritical"] = p.unicritical;
                  d["critical_index"] = p.critical_index;
+                 d["greens_ok"] = p.greens_ok;
+                 d["greens_seed"] = p.greens_seed;
+                 d["crit_ok"] = p.crit_ok;
+                 d["all_critical"] = p.all_critical;
                  return d;
              },
              py::arg("parameter_plane"), py::arg("strategy") = ParameterStrategy::Slowest,

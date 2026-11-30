@@ -60,6 +60,9 @@ def cases():
         ("Mandelbrot, zoom 1e-4 (seahorse)", m, 0j, "parameter", seahorse, 1e-4, 1000),
         ("Julia z² + (−0.12 + 0.75i)", m, complex(-0.12, 0.75), "julia", 0j, 1.5, 500),
         ("multibrot 6 (polynomial)", cdx.RationalMap.multibrot(6), 0j, "parameter", 0j, 1.3, 500),
+        ("Green's, Mandelbrot", m, 0j, "parameter_greens", complex(-0.75, 0), 1.5, 500),
+        ("Green's, Julia z² + (−0.12 + 0.75i)", m, complex(-0.12, 0.75), "greens", 0j, 1.5, 500),
+        ("L(a), Mandelbrot", m, 0j, "parameter_lyapunov_exponent", complex(-0.75, 0), 1.5, 500),
         ("degree-6 rational (z⁶ + a)/(z⁵ − 1)", rational6, 0j, "parameter", 0j, 2.0, 200),
         ("Lyapunov χ, Mandelbrot", m, 0j, "parameter_lyapunov", complex(-0.75, 0), 1.5, 500),
     ]
@@ -93,14 +96,14 @@ def time_auto(engine, m, a, mode, vp, st, repeat):
     """(total ms, float32 ms, fix-up ms, fix-up fraction), best total of `repeat`."""
     if mode not in routing.GPU_MODES or past_float32_precision(vp):
         return None
-    plan = routing.escape_plan(m, a, vp, st, mode)
-    if not plan["ok"]:
-        return None
-    routing.render_auto_fixup(engine, plan, m, a, mode, vp, st)   # warm up
+    from app.session import render_map
     best = None
-    for _ in range(repeat):
-        _, rep = routing.render_auto_fixup(engine, plan, m, a, mode, vp, st)
-        if best is None or rep.ms < best.ms:
+    for i in range(repeat + 1):   # the first is the warm-up
+        rep = routing.EngineReport()
+        render_map(m, a, vp, st, mode, engine="auto", gpu=engine, report=rep)
+        if rep.engine != "gpu32fix":
+            return None
+        if i and (best is None or rep.ms < best.ms):
             best = rep
     return best.ms, best.gpu_ms, best.fixup_ms, best.fixup_fraction
 
@@ -157,7 +160,8 @@ def main() -> None:
                 cells.append(t)
             else:
                 cells.append(f"{t:.0f}" + (" (past float32 precision)" if k == "gpu32" and past else ""))
-        if mode in routing.GPU_MODES:
+        gpu_capable = mode in routing.GPU_MODES and routing.escape_plan(m, a, vp, st, mode)["ok"]
+        if gpu_capable:
             cpu_cell = f"{time_cpu(m, a, mode, vp, st, args.repeat):.0f}"
             cpu = float(cpu_cell)
         else:   # CPU only for now: timed at a quarter of the side, scaled by 16

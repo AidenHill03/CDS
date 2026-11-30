@@ -55,6 +55,9 @@ def _header(fp64: bool) -> str:
 #define C dvec2
 #define HUGE 1e300lf
 #define LN2 0.6931471805599453lf
+#define RMAX 1.7976931348623157e308lf
+#define CERT_TOL 1e-9lf
+#define CERT_TIGHT 1e-13lf
 #define FP64 1
 """
     return """#version 330 core
@@ -62,6 +65,9 @@ def _header(fp64: bool) -> str:
 #define C vec2
 #define HUGE 3.0e38
 #define LN2 0.6931471805599453
+#define RMAX 3.4028234e38
+#define CERT_TOL 1e-4
+#define CERT_TIGHT 1e-6
 """
 
 
@@ -80,11 +86,16 @@ C cdiv(C a, C b) {
     return C(a.x * bs.x + a.y * bs.y, a.y * bs.x - a.x * bs.y) / (d * s);
 }
 // natural log of a positive R, in float precision, for any R in range
+// EVERY LOOP HERE IS BOUNDED, and +inf is answered before any loop: a
+// range reduction "while (x > big) x *= small" never ends at x = +inf, and a
+// fragment that never ends is a GPU hang (macOS reported them while this
+// was unbounded; on Windows it would be a driver reset).
 float flog(R x) {
     if (!(x > R(0))) return -1e30;
+    if (!(x <= RMAX)) return 1e30;
     float k = 0.0;
-    while (x > R(1e30)) { x *= R(1e-30); k += 1.0; }
-    while (x < R(1e-30)) { x *= R(1e30); k -= 1.0; }
+    for (int i = 0; i < 12 && x > R(1e30); ++i) { x *= R(1e-30); k += 1.0; }
+    for (int i = 0; i < 12 && x < R(1e-30); ++i) { x *= R(1e30); k -= 1.0; }
     return log(float(x)) + k * 69.07755278982137;
 }
 // log|z| without overflowing |z|^2
@@ -103,11 +114,12 @@ bool finite_r(R v) { return abs(v) < R(1e37); }
 // The smooth count's last digits come from here, so it must be double.
 double rlog(double x) {
     if (!(x > 0.0lf)) return -1e300lf;
+    if (!(x <= RMAX)) return 1e300lf;
     double k = 0.0lf;
-    while (x > 1.8446744073709552e19lf) { x *= 5.421010862427522e-20lf; k += 64.0lf; }
-    while (x < 5.421010862427522e-20lf) { x *= 1.8446744073709552e19lf; k -= 64.0lf; }
-    while (x > 1.4142135623730951lf) { x *= 0.5lf; k += 1.0lf; }
-    while (x < 0.7071067811865476lf) { x *= 2.0lf; k -= 1.0lf; }
+    for (int i = 0; i < 20 && x > 1.8446744073709552e19lf; ++i) { x *= 5.421010862427522e-20lf; k += 64.0lf; }
+    for (int i = 0; i < 20 && x < 5.421010862427522e-20lf; ++i) { x *= 1.8446744073709552e19lf; k -= 64.0lf; }
+    for (int i = 0; i < 70 && x > 1.4142135623730951lf; ++i) { x *= 0.5lf; k += 1.0lf; }
+    for (int i = 0; i < 70 && x < 0.7071067811865476lf; ++i) { x *= 2.0lf; k -= 1.0lf; }
     double s = (x - 1.0lf) / (x + 1.0lf);
     double s2 = s * s, t = s, sum = s;
     for (int i = 3; i <= 31; i += 2) { t *= s2; sum += t / double(i); }
@@ -188,9 +200,9 @@ def _escape_core(nz: int, fp64: bool) -> str:
     gdecl = "C " + ", ".join(f"gc{k}" for k in range(nz)) + ";"
     horner = [f"    C acc = gc{nz - 1};"] + [f"    acc = cmul(acc, z) + gc{k};" for k in range(nz - 2, -1, -1)]
     # trimmed degree: highest k with gc_k != 0
-    trim = ["    int d = -1;"] + [f"    if (d < 0 && gc{k} != C(R(0), R(0))) d = {k};" for k in range(nz - 1, -1, -1)]
+    trim = ["    d = -1;"] + [f"    if (d < 0 && gc{k} != C(R(0), R(0))) d = {k};" for k in range(nz - 1, -1, -1)]
     mags = [f"    R m{k} = sqrt(norm2(gc{k}));" for k in range(nz)]
-    lead = "    R lead = " + "".join(f"d == {k} ? m{k} : " for k in range(nz - 1)) + f"m{nz - 1};"
+    lead = "    lead = " + "".join(f"d == {k} ? m{k} : " for k in range(nz - 1)) + f"m{nz - 1};"
     sum_ = ["    R sum = R(1);"] + [f"    if ({k} < d) sum += m{k};" for k in range(nz - 1)]
 
     def horner_g(var: str) -> str:
@@ -208,6 +220,7 @@ R INVLOGD() {{ return {einv}; }}
 R RUSER() {{ return {er}; }}
 
 {gdecl}                  // f's coefficients at this pixel's parameter, ascending
+C gLast;                   // an orbit's last iterate (the bounded certificate starts there)
 R gR2;                     // max(rho, r_user)^2
 R gOffset;                 // log|a_d| / (d - 1)
 R gLogLead;                // log|a_d|
@@ -217,40 +230,44 @@ C fz(C z) {{
     return acc;
 }}
 
-// cdx poly_escape on the coefficients (trailing zeros trimmed), including
-// polynomial_escape_radius_abs: the positive root of
-// |a_d| r^d - sum_(k<d) |a_k| r^k - r, never below r_user.
-void set_escape_from_coeffs() {{
-    R ru = RUSER();
-    gR2 = ru * ru; gOffset = R(0); gLogLead = R(0);
+// cdx polynomial_escape_radius_abs on the coefficients (trailing zeros
+// trimmed): the positive root of |a_d| r^d - sum_(k<d) |a_k| r^k - r, never
+// below floor_r. Also returns the trimmed degree and |a_d|; d < 2 or a zero
+// lead returns floor_r.
+R escape_radius(R floor_r, out int d, out R lead) {{
 {chr(10).join(trim)}
-    if (d < 2) return;
+    lead = R(0);
+    if (d < 2) return floor_r;
 {chr(10).join(mags)}
 {lead}
-    if (!(lead > R(0))) return;
-    R rr = ru;
-    bool done = false;
-    if (ru > R(0)) {{
-{horner_g("ru")}
-        if (v - ru >= R(0)) done = true;          // rho <= r_user
+    if (!(lead > R(0))) return floor_r;
+    if (floor_r > R(0)) {{
+{horner_g("floor_r")}
+        if (v - floor_r >= R(0)) return floor_r;          // rho <= floor
     }}
-    if (!done) {{
 {chr(10).join(sum_)}
-        R hi = max(R(1), sum / lead);
-        R lo = R(0);
-        R r = hi;
-        for (int it = 0; it < 100; ++it) {{
+    R hi = max(R(1), sum / lead);
+    R lo = R(0);
+    R r = hi;
+    for (int it = 0; it < 100; ++it) {{
 {horner_g("r")}
-            R g = v - r, dg = dv - R(1);
-            if (g >= R(0)) hi = r; else lo = r;
-            if (hi - lo <= R({tol}) * hi) break;
-            R nxt = (dg > R(0)) ? r - g / dg : R(0.5) * (lo + hi);
-            if (!(nxt > lo && nxt < hi)) nxt = R(0.5) * (lo + hi);
-            r = nxt;
-        }}
-        rr = max(ru, hi * (R(1) + R({pad})));
+        R g = v - r, dg = dv - R(1);
+        if (g >= R(0)) hi = r; else lo = r;
+        if (hi - lo <= R({tol}) * hi) break;
+        R nxt = (dg > R(0)) ? r - g / dg : R(0.5) * (lo + hi);
+        if (!(nxt > lo && nxt < hi)) nxt = R(0.5) * (lo + hi);
+        r = nxt;
     }}
-    gR2 = rr * rr;
+    return max(floor_r, hi * (R(1) + R({pad})));
+}}
+
+// cdx poly_escape: gR2 = max(rho, r_user)^2 and the leading-coefficient offsets.
+void set_escape_from_coeffs() {{
+    R ru = RUSER();
+    int d; R lead;
+    R rr = escape_radius(ru, d, lead);
+    gR2 = rr * rr; gOffset = R(0); gLogLead = R(0);
+    if (d < 2 || !(lead > R(0))) return;
     if (lead != R(1)) {{
         gLogLead = rlog(lead);
         gOffset = gLogLead / R(d - 1);
@@ -276,10 +293,70 @@ R smooth_far(int n, C z, R m2) {{
     return smooth_log(n, R(0.5) * rlog(m2));
 }}
 
+// THE BOUNDED CERTIFICATE (Auto's fix-up, app/gpu/routing.py). A pixel the
+// float32 pass found bounded keeps its float32 answer only if its orbit is
+// seen ON an attracting cycle: Brent's saved point (renewed at powers of
+// two) returns within CERT_TOL at some lag p, and the return is CONFIRMED a
+// period later, closer than before (the guard Basin Lab added because one
+// unguarded float32 near-return draws false period rings). "Bounded for N
+// steps" alone is not a proof: a float32 orbit near the boundary can stay
+// bounded where cdx's escapes at step 34 (measured, L(a)).
+#define CERT_STEPS 256
+R chordal(C a, C b) {{
+    C d = a - b;
+    return sqrt(norm2(d) / ((R(1) + norm2(a)) * (R(1) + norm2(b))));
+}}
+bool converged_cycle(C z) {{
+    C saved = z;
+    int power = 1, since = 0;
+    for (int i = 1; i <= CERT_STEPS; ++i) {{
+        z = fz(z);
+        ++since;
+        R d1 = chordal(z, saved);
+        if (!(norm2(z) <= HUGE)) return false;
+        if (d1 < R(CERT_TOL)) {{
+            C w = z;
+            for (int k = 0; k < since; ++k) w = fz(w);   // one more period
+            R d2 = chordal(w, z);
+            return d2 < R(CERT_TOL) && (d2 <= R(0.9) * d1 || d2 < R(CERT_TIGHT));
+        }}
+        if (since == power) {{ saved = z; power *= 2; since = 0; }}
+    }}
+    return false;
+}}
+
+// cdx Green's (render_greens_polynomial): at the first n with |z_n| > R,
+// G = (log|z_n| + offset) / d^n. Returns the numerator and n; the division
+// happens in double on the host (d^n leaves float range long before G
+// stops mattering). false: bounded for max_iter steps (G = 0).
+bool greens_orbit(C z, out R num, out int nOut) {{
+    C prev = z;
+    gLast = z;
+    R escR = sqrt(gR2);
+    num = R(0); nOut = 0;
+    for (int n = 0; n < uMaxIter; ++n) {{
+        z = fz(z);
+        R m2 = norm2(z);
+        if (!(m2 <= HUGE)) {{          // overflowed: cdx escape_log_mod
+            num = R(uDeg) * cabs_rlog(prev) + gLogLead + gOffset; nOut = n + 1;
+            return true;
+        }}
+        R mag = sqrt(m2);
+        if (mag > escR) {{
+            num = rlog(mag) + gOffset; nOut = n + 1;
+            return true;
+        }}
+        prev = z;
+    }}
+    gLast = z;
+    return false;
+}}
+
 // One orbit from z: its smooth escape value, `esc` the escape flag (the
 // mask, never inferred from the value -- see cdx render_julia).
-R escape_orbit(C z, out bool esc) {{
+R escape_orbit(C z, out bool esc, out C last) {{
     esc = false;
+    last = z;
     C prev = z;
     for (int n = 0; n < uMaxIter; ++n) {{
         z = fz(z);
@@ -294,6 +371,7 @@ R escape_orbit(C z, out bool esc) {{
         }}
         prev = z;
     }}
+    last = z;
     return R(0);
 }}
 """
@@ -319,8 +397,10 @@ void main() {{
 {load}
     gR2 = {er2}; gOffset = {eoff}; gLogLead = {ell};   // the CPU's own PolyEscape
     bool esc;
-    R v = escape_orbit(pixel_coord(), esc);
-    o = pack_out(v, esc ? 1.0 : 0.0);
+    C z0 = pixel_coord();
+    R v = escape_orbit(z0, esc, gLast);
+    vec4 p = pack_out(v, esc ? 1.0 : 0.0);
+    o = vec4(p.xyz, !esc && converged_cycle(gLast) ? 1.0 : 0.0);   // A: certified bounded
 }}
 """)
 
@@ -341,10 +421,10 @@ def escape_parameter_source(fp64: bool, nz: int, na: int, ns: int) -> str:
         for j in range(na - 1, -1, -1):
             coeffs.append(f"    gc{k} = cmul(gc{k}, a) + uInAAt({k * na + j});")
     slowest = "\n".join(
-        f"        if (pxEsc) {{ v = escape_orbit(uSeedAt({i}), e); if (!e) pxEsc = false; else worst = max(worst, v); }}"
+        f"        if (pxEsc) {{ v = escape_orbit(uSeedAt({i}), e, gLast); if (!e) {{ pxEsc = false; cert = converged_cycle(gLast); }} else worst = max(worst, v); }}"
         for i in range(ns))
     fastest = "\n".join(
-        f"        v = escape_orbit(uSeedAt({i}), e); if (e) {{ pxEsc = true; best = min(best, v); }}"
+        f"        v = escape_orbit(uSeedAt({i}), e, gLast); if (e) {{ pxEsc = true; best = min(best, v); }} else cert = cert && converged_cycle(gLast);"
         for i in range(ns))
     pick = "        C s = " + "".join(f"uIndex == {i} ? uSeedAt({i}) : " for i in range(ns - 1)) + f"uSeedAt({ns - 1});"
     return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
@@ -362,10 +442,11 @@ void main() {{
 {chr(10).join(coeffs)}
     set_escape_from_coeffs();
     R outv = R(0), v;
-    bool pxEsc = false, e;
+    bool pxEsc = false, e, cert = true;
     if (uUnicritical != 0) {{
-        outv = escape_orbit(uSeedAt(0), e);
+        outv = escape_orbit(uSeedAt(0), e, gLast);
         pxEsc = e;
+        cert = !e && converged_cycle(gLast);
     }} else if (uStrategy == 0) {{             // Slowest: escaped iff EVERY orbit escaped
         R worst = R(-3.0e38);
         pxEsc = true;
@@ -377,10 +458,134 @@ void main() {{
         outv = pxEsc ? best : R(0);
     }} else {{                                 // PerCritical
 {pick}
-        outv = escape_orbit(s, e);
+        outv = escape_orbit(s, e, gLast);
         pxEsc = e;
+        cert = !e && converged_cycle(gLast);
     }}
-    o = pack_out(outv, pxEsc ? 1.0 : 0.0);
+    vec4 p = pack_out(outv, pxEsc ? 1.0 : 0.0);
+    o = vec4(p.xyz, !pxEsc && cert ? 1.0 : 0.0);   // A: certified bounded
+}}
+""")
+
+
+def _coeffs_in_a(nz: int, na: int) -> str:
+    """gc_k = PolyCoeffsInA::eval at the pixel's a (Horner in a)."""
+    out = []
+    for k in range(nz):
+        out.append(f"    gc{k} = C(R(0), R(0));")
+        for j in range(na - 1, -1, -1):
+            out.append(f"    gc{k} = cmul(gc{k}, a) + uInAAt({k * na + j});")
+    return "\n".join(out)
+
+
+def greens_julia_source(fp64: bool, nz: int) -> str:
+    """Dynamical-plane Green's, certified polynomial (render_greens_polynomial).
+    Output (numerator hi, escaped, numerator lo, n): G = num / d^n on the host."""
+    decl, acc = _uniform_complex_array("uCoef", nz, fp64)
+    dr2, er2 = _uniform_real("uR2", fp64)
+    doff, eoff = _uniform_real("uOffsetU", fp64)
+    dll, ell = _uniform_real("uLogLeadU", fp64)
+    load = "\n".join(f"    gc{k} = uCoefAt({k});" for k in range(nz))
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
+{decl}
+{acc}
+""" + _escape_core(nz, fp64) + f"""
+{dr2}
+{doff}
+{dll}
+out vec4 o;
+void main() {{
+{load}
+    gR2 = {er2}; gOffset = {eoff}; gLogLead = {ell};
+    R num; int n;
+    bool esc = greens_orbit(pixel_coord(), num, n);
+    vec4 p = pack_out(num, esc ? 1.0 : 0.0);
+    o = vec4(p.x, p.y, p.z, esc ? float(n) : (converged_cycle(gLast) ? -1.0 : 0.0));
+}}
+""")
+
+
+def greens_parameter_source(fp64: bool, nz: int, na: int) -> str:
+    """Parameter-plane Green's, certified polynomial (render_parameter_greens_
+    polynomial): one critical orbit, uSeed[0]. Output as greens_julia_source."""
+    decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
+    decl_s, acc_s = _uniform_complex_array("uSeed", 1, fp64)
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
+{decl_a}
+{acc_a}
+{decl_s}
+{acc_s}
+""" + _escape_core(nz, fp64) + f"""
+out vec4 o;
+void main() {{
+    C a = pixel_coord();
+{_coeffs_in_a(nz, na)}
+    set_escape_from_coeffs();
+    R num; int n;
+    bool esc = greens_orbit(uSeedAt(0), num, n);
+    vec4 p = pack_out(num, esc ? 1.0 : 0.0);
+    o = vec4(p.x, p.y, p.z, esc ? float(n) : (converged_cycle(gLast) ? -1.0 : 0.0));
+}}
+""")
+
+
+def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int) -> str:
+    """L(a) for a polynomial, exactly (cdx polynomial_lyapunov_exponent):
+    log d + sum over the finite critical points (with multiplicity, constant
+    in a: uniforms) of G(c_j), each orbit followed until |z| > 1e20 or for
+    n_needed steps. Output (L hi, 1, L lo, all-bounded): when every orbit
+    stays bounded L is exactly log d, passed in as uLogD."""
+    ncrit = max(1, ncrit)
+    decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
+    decl_c, acc_c = _uniform_complex_array("uCrit", ncrit, fp64)
+    dlogd, elogd = _uniform_real("uLogD", fp64)
+    far2 = "1e40lf" if fp64 else "1e30"
+    crit = "\n".join(f"""    {{
+        C z = uCritAt({j});
+        bool left = false;
+        for (int n = 1; n <= steps; ++n) {{
+            z = fz(z);
+            R m2 = norm2(z);
+            if (!(m2 == m2)) {{ left = true; break; }}
+            if (m2 > R({far2})) {{
+                sum += (R(0.5) * rlog(m2) + off) / dpow(dd, n);
+                left = true;
+                break;
+            }}
+        }}
+        if (left || !converged_cycle(z)) certified = false;
+    }}""" for j in range(ncrit))
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
+{decl_a}
+{acc_a}
+{decl_c}
+{acc_c}
+{dlogd}
+""" + _escape_core(nz, fp64) + f"""
+uniform int uNCrit;
+uniform int uDegPlan;      // the plan's degree: L = log d exactly needs uLogD
+R dpow(R x, int n) {{ R r = R(1); for (int i = 0; i < n; ++i) r *= x; return r; }}
+out vec4 o;
+void main() {{
+    C a = pixel_coord();
+{_coeffs_in_a(nz, na)}
+    // polynomial_lyapunov_exponent: trimmed degree, offset, certified rho
+    // (polynomial_escape_radius: no user floor)
+    int d; R lead;
+    R rho = escape_radius(R(0), d, lead);
+    if (d < 2) {{ o = vec4(0.0, 0.0, 0.0, 0.0); return; }}
+    R off = rlog(lead) / R(d - 1);
+    R dd = R(d);
+    R logd = d == uDegPlan ? {elogd} : rlog(dd);
+    R Cc = rlog(max(R(1), rho)) + abs(off);
+    int nNeeded = int(ceil(float(rlog((R(46.1) + Cc) / R(1e-17)) / rlog(dd)))) + 1;
+    int steps = min(uMaxIter, nNeeded);
+    R sum = R(0);
+    bool certified = true;     // every critical orbit bounded AND on an attracting cycle
+{crit}
+    R L = logd + sum;
+    vec4 p = pack_out(L, 1.0);
+    o = vec4(p.x, p.y, p.z, certified ? 1.0 : 0.0);
 }}
 """)
 

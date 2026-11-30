@@ -457,6 +457,16 @@ struct EscapeTimePlan {
     std::vector<Cplx> seeds;
     bool        unicritical = false;
     int         critical_index = 0;
+    // Parameter-plane Green's (render_parameter_greens_polynomial) follows
+    // ONE critical orbit, unicritical-style, for every polynomial: this seed,
+    // when it is constant in a (greens_ok).
+    bool        greens_ok = false;
+    Cplx        greens_seed{0.0, 0.0};
+    // L(a) (polynomial_lyapunov_exponent): every finite critical point, with
+    // multiplicity, when they are constant in a (crit_ok) -- critical_points(a)
+    // is then the same list at every a.
+    bool        crit_ok = false;
+    std::vector<Cplx> all_critical;
 };
 
 class Renderer {
@@ -488,8 +498,11 @@ public:
     void set_reconciled_parameter_path(bool on) { reconciled_parameter_path_ = on; }
 
     // PIXEL MASK (the GPU engine's float64 fix-up, app/gpu/routing.py): when
-    // set, the certified-polynomial escape-time paths of render_julia and
-    // render_parameter compute only the pixels whose mask byte is nonzero
+    // set, the modes the GPU runs -- the certified-polynomial paths of
+    // render_julia / render_parameter / render_greens / render_parameter_
+    // greens, render_julia_targets / render_parameter_targets,
+    // render_julia_lyapunov / render_parameter_lyapunov and render_
+    // parameter_lyapunov_exponent -- compute only the pixels whose mask byte is nonzero
     // (mask[row * resolution + col], row 0 at the bottom) and leave the
     // rest 0 -- each computed pixel bit-identical to a full render, since it
     // is the same per-pixel code. The caller owns the bytes and keeps them

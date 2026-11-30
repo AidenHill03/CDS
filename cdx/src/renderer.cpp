@@ -1224,6 +1224,18 @@ EscapeTimePlan Renderer::escape_time_plan(bool parameter_plane, ParameterStrateg
         plan.coef_in_a[static_cast<std::size_t>(2 * d)] = Cplx(1.0, 0.0);        // a^0 z^d
     }
 
+    // Green's and L(a) seeds (see EscapeTimePlan).
+    const bool cp_constant = fam || custom->critical_points_constant();
+    if (cp_constant) {
+        plan.greens_ok = true;
+        plan.greens_seed = fam ? Map::critical_point(*fam, Cplx(0.0, 0.0))
+                               : map_.critical_point_at(Cplx(1.0, 0.0));
+        const RationalMap rm = custom ? *custom : RationalMap::multibrot(map_.degree());
+        for (const Cplx& c : rm.critical_points(Cplx(1.0, 0.0)))
+            if (std::isfinite(c.real()) && std::isfinite(c.imag())) plan.all_critical.push_back(c);
+        plan.crit_ok = true;
+    }
+
     // Same split as render_parameter_polynomial.
     FreeCriticalStructure free_s;
     if (custom && !recognized) free_s = custom->free_critical_structure();
@@ -2072,6 +2084,7 @@ Image Renderer::render_parameter_greens_polynomial(const std::atomic<bool>* canc
         std::vector<Cplx> scratch;
         CompiledMap compiled;   // refilled per pixel, buffers reused
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx p = view_.coord(col, row);      // the PIXEL is the parameter
             Cplx c0;
             if (recognized) c0 = Map::critical_point(*recognized, p);
@@ -2275,6 +2288,7 @@ Image Renderer::render_greens_polynomial(const std::atomic<bool>* cancel) const 
 
     parallel_columns([&](int col) {
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx c = view_.coord(col, row);
             double zr = c.real(), zi = c.imag();
 
@@ -2527,6 +2541,7 @@ TargetsResult Renderer::render_parameter_targets(const TargetSeed& seed,
         std::vector<Cplx> expr_stack, scratch;
         long long local_conflicts = 0;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
             rmap->compile_into(p, compiled);
             const InfinityStatus inf = infinity_status(compiled);
@@ -2589,6 +2604,7 @@ TargetsResult Renderer::render_julia_targets(const std::vector<Target>& targets,
         TargetScratch s = frame;
         long long local_conflicts = 0;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const TargetPixel px =
                 classify_targets(compiled, inf, view_.coord(col, row), targets, tol, opts, s);
             out.labels.at(col, row) = static_cast<double>(px.label);
@@ -2651,9 +2667,11 @@ LyapunovImages Renderer::render_julia_lyapunov(const LyapunovOptions& opts,
         target_orbit_options(map_, recognized, PolyCoeffsInA{}, a, settings_, degree, scratch);
 
     parallel_columns([&](int col) {
-        for (int row = 0; row < res; ++row)
+        for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             put_lyapunov(out, col, row,
                          pixel_lyapunov(compiled, inf, f, view_.coord(col, row), orbit_opts, opts), -1);
+        }
     }, cancel);
     return out;
 }
@@ -2680,6 +2698,7 @@ LyapunovImages Renderer::render_parameter_lyapunov(const LyapunovOptions& opts, 
         SphereFraction f;
         std::vector<Cplx> N, D, scratch;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
             rmap->compile_into(p, compiled);
             const InfinityStatus inf = infinity_status(compiled);
@@ -2724,6 +2743,7 @@ Image Renderer::render_parameter_lyapunov_exponent(int samples, std::uint64_t se
         const int max_iter = std::max(settings_.max_iter, 10000);
         parallel_columns([&](int col) {
             for (int row = 0; row < res; ++row) {
+                if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
                 const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
                 const LyapunovExponent L = poly ? polynomial_lyapunov_exponent(*rmap, p, max_iter)
                                                 : estimate_lyapunov_exponent(*rmap, p, samples, 50, seed);

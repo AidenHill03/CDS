@@ -216,14 +216,18 @@ jobs:
       # a test-only switch -- the app itself treats llvmpipe as "no usable
       # GPU" -- and CDX_GPU_REQUIRE turns "no context" into a failure, so
       # these two never pass by skipping. (Windows uses the pinned Mesa
-      # installed above, through the desktop OpenGL path.) macOS runners may or may not give
+      # installed above, through Qt's software OpenGL path.) macOS runners may or may not give
       # a 3.3 core context; there the GL sections skip with a message. The
       # CPU-fallback checks (every mode with the GPU forced off) run on all.
       # Windows: Qt's bundled opengl32sw.dll only makes an OpenGL 3.0 context,
       # below the engine's 3.3 core. A pinned Mesa build (llvmpipe) from
       # pal1000/mesa-dist-win, checked against the SHA-256 GitHub publishes for
-      # the asset, deployed app-locally next to this python.exe (Mesa's own
-      # per-app method). TEST-ONLY: nothing here reaches the packaged app.
+      # the asset. Qt loads opengl32.dll from System32 only (an app-local copy
+      # is ignored: the first try got OpenGL 1.1), but its software path loads
+      # opengl32sw.dll from PySide6's own folder -- so Mesa's opengl32.dll goes
+      # there under that name, with its gallium driver beside it. This
+      # replaces the CI runner's copy of the wheel's DLL only. TEST-ONLY:
+      # nothing here reaches the packaged app.
       - name: Install pinned Mesa llvmpipe for the GPU tests (Windows, test-only)
         if: runner.os == 'Windows'
         shell: bash
@@ -238,9 +242,10 @@ jobs:
           echo "${MESA_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/mesa"
           7z x -y -o"$RUNNER_TEMP/mesa" "$RUNNER_TEMP/$f" > /dev/null
-          pydir="$(dirname "$(python -c 'import sys; print(sys.executable)')")"
-          cp "$RUNNER_TEMP"/mesa/x64/*.dll "$pydir/"
-          echo "deployed Mesa ${MESA_VERSION} llvmpipe into $pydir"
+          qtdir="$(python -c 'import os, PySide6; print(os.path.dirname(PySide6.__file__))')"
+          cp "$RUNNER_TEMP"/mesa/x64/*.dll "$qtdir/"
+          cp "$RUNNER_TEMP/mesa/x64/opengl32.dll" "$qtdir/opengl32sw.dll"
+          echo "installed Mesa ${MESA_VERSION} llvmpipe as $qtdir/opengl32sw.dll"
 
       - name: GPU engine tests (software OpenGL)
         shell: bash
@@ -256,7 +261,7 @@ jobs:
               export LIBGL_ALWAYS_SOFTWARE=1 CDX_GPU_REQUIRE=1
               xvfb-run -a -s "-screen 0 1280x1024x24" python -u -m app.gpu.test_gpu ;;
             Windows)
-              export QT_OPENGL=desktop GALLIUM_DRIVER=llvmpipe CDX_GPU_REQUIRE=1
+              export QT_OPENGL=software GALLIUM_DRIVER=llvmpipe CDX_GPU_REQUIRE=1
               python -u -X faulthandler -m app.gpu.test_gpu ;;
             *)
               python -u -X faulthandler -m app.gpu.test_gpu ;;
