@@ -51,6 +51,24 @@ the MATLAB spelling, plus `certify`, `certificate_subdivision`,
 "Certified" and "proved" mean an explicit inequality evaluated in double
 precision with safety factors — not interval arithmetic.
 
+## Prescribed fixed points (`fixed_points=[(p, λ or None), …]`)
+
+r(pᵢ) = pᵢ, and r′(pᵢ) = λᵢ when λᵢ is given. The poles of S stay put, so
+both are linear in (c, res) once a pre-image wᵢ of M⁻¹(pᵢ) under Fⁿ is
+chosen: S(pᵢ) = wᵢ and S′(pᵢ) = λᵢ / (scale·(Fⁿ)′(wᵢ)). wᵢ is the pre-image
+nearest the current S(pᵢ) (a beam pull-back through F), so the change is as
+small as it can be. The change is the minimum-norm solution in a weighted
+norm standing for |δS| on the image and the trap centres, keeping S's
+vanishing moments at infinity. Same point twice, a point on a pole, or a
+system with condition number > 1e10 is refused, naming the constraints.
+
+n is kept, and the traps, cells and critical values are all re-proved on the
+corrected S. `info["prescribed"]` (and the report) says "still certified" or
+"certificate lost (…)", and for each point: |r(p) − p|, r′(p), attracting or
+repelling, where it lies, and the size of the correction |w − S(p)|.
+Repelling fixed points on region edges are the natural use; an attracting one
+inside a region is an extra attractor and is flagged. `prescribed.py`.
+
 ## Scoring (`scoring.score`)
 
 * `cdx.hausdorff_distance` between J(r) (boundary pixels of an engine
@@ -76,6 +94,7 @@ bottom. `construction.to_cdx_orientation` is the only place they are flipped.
 PYTHONPATH=cdx/build python -m modules.approximation.test_construction
 PYTHONPATH=cdx/build python -m modules.approximation.test_vs_matlab     # vs matlab-reference/image_to_basins.m (Octave output)
 PYTHONPATH=cdx/build python -m modules.approximation.test_scoring
+PYTHONPATH=cdx/build python -m modules.approximation.test_prescribed
 QT_QPA_PLATFORM=offscreen PYTHONPATH=cdx/build python -m modules.approximation.test_panel
 ```
 

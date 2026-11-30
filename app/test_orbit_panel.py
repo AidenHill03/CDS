@@ -24,7 +24,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QApplication, QPushButton
 
 import cdx
-from app.orbit_panel import OrbitPanel
+from app.orbit_panel import OrbitPanel, format_magnitude, orbit_readout
 from app.pane import Pane
 from app.sandbox import ImageView
 from app.session import Session
@@ -59,8 +59,8 @@ def main() -> None:
     pane.image_view = view
     panel = OrbitPanel(session, view)
 
-    check("Click the image" in panel._readout_label.text(),
-          "the readout starts with the no-orbit prompt")
+    check(panel._readout_label.text() == "",
+          "the readout starts empty (the status-bar pane hint says what a click does)")
 
     view.orbit_tracker.seed(session.map, session.param, 0.1 + 0j)
     view.orbit_changed.emit()   # OrbitPanel only refreshes on the signal, not on direct mutation
@@ -89,7 +89,7 @@ def main() -> None:
     print("\nClear button:")
     _button(panel, "Clear").click()
     check(view.orbit_tracker.state is None, "clicking Clear removes the orbit")
-    check("Click the image" in panel._readout_label.text(),
+    check(panel._readout_label.text() == "",
           "the readout reverts to the no-orbit prompt after Clear")
 
     # Step/Run N with no active orbit must not crash (OrbitTracker.step is
@@ -99,6 +99,23 @@ def main() -> None:
     check(view.orbit_tracker.state is None, "clicking Step with no orbit active is a no-op")
     _button(panel, "Run N").click()
     check(view.orbit_tracker.state is None, "clicking Run N with no orbit active is also a no-op")
+
+    # ---- the strip's readout line (artboard D) -----------------------------------------
+    print("\nreadout line:")
+    view.orbit_tracker.seed(session.map, session.param, 0.1 + 0j)
+    panel._run_n_spin.setValue(200)
+    _button(panel, "Run N").click()
+    text = panel._readout_label.text()
+    check(text.startswith("n = 200 · z₂₀₀ = ") and "→ attracting 2-cycle, |λ| = " in text,
+          f"basilica: 'n = 200 · z₂₀₀ = … · → attracting 2-cycle, |λ| = …' ({text!r})")
+    check(text == orbit_readout(view.orbit_tracker.state, view.orbit_tracker.classify(
+              session.map, session.param, session.render_settings.max_iter,
+              session.render_settings.tol)),
+          "the readout comes from OrbitTracker.classify (no second fate computation)")
+    check(format_magnitude(5.8e-4) == "5.8·10⁻⁴" and format_magnitude(0.0) == "0"
+          and format_magnitude(0.25) == "0.25",
+          "|λ| reads 5.8·10⁻⁴ below 10⁻³, plain digits above")
+    _button(panel, "Clear").click()
 
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else 'SOME CHECKS FAILED'} "
           f"({failures} failure{'' if failures == 1 else 's'})")

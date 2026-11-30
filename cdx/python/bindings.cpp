@@ -25,8 +25,12 @@
 #include "cdx/renderer.hpp"
 #include "cdx/expr.hpp"
 #include "cdx/analysis.hpp"
+#include "cdx/detection.hpp"
+#include "cdx/forms.hpp"
+#include "cdx/text.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <memory>
 #include <stdexcept>
 
@@ -87,6 +91,56 @@ private:
     std::atomic<bool> flag_{false};
 };
 
+// Targets mode: a list of (value, match) pairs from Python. value is an
+// expression in a, or "inf" / "∞" (also "infinity"); match is "converges"
+// (default, also "converges to") or "lands" ("lands on").
+Expr compile_or_throw(const std::string& src, const std::string& what) {
+    Expr e;
+    std::string err;
+    if (!e.compile(src, err)) throw py::value_error(what + ": " + err);
+    return e;
+}
+
+std::string trim_lower(std::string s) {
+    while (!s.empty() && ascii_space(s.back())) s.pop_back();
+    std::size_t i = 0;
+    while (i < s.size() && ascii_space(s[i])) ++i;
+    s.erase(0, i);
+    for (char& c : s) c = ascii_lower(c);   // ASCII only: s is UTF-8 (cdx/text.hpp)
+    return s;
+}
+
+std::vector<Target> parse_targets(const std::vector<std::pair<std::string, std::string>>& rows) {
+    std::vector<Target> out;
+    out.reserve(rows.size());
+    for (std::size_t j = 0; j < rows.size(); ++j) {
+        Target t;
+        const std::string v = trim_lower(rows[j].first);
+        if (v == "inf" || v == "infinity" || v == "\u221e" || v == "+inf") {
+            t.infinity = true;
+        } else {
+            t.value = compile_or_throw(rows[j].first, "target " + std::to_string(j + 1));
+        }
+        const std::string m = trim_lower(rows[j].second);
+        if (m.empty() || m == "converges" || m == "converges to" || m == "converges_to")
+            t.match = TargetMatch::ConvergesTo;
+        else if (m == "lands" || m == "lands on" || m == "lands_on")
+            t.match = TargetMatch::LandsOn;
+        else
+            throw py::value_error("target " + std::to_string(j + 1) + ": unknown match '" +
+                                  rows[j].second + "' (converges / lands)");
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+py::tuple targets_to_python(TargetsResult&& r) {
+    py::array_t<double> l = image_to_numpy(std::move(r.labels));
+    py::array_t<double> s = image_to_numpy(std::move(r.smooth));
+    py::array_t<double> p = image_to_numpy(std::move(r.period));
+    return py::make_tuple(l, s, p, r.conflicts);
+}
+
 // The reverse of image_to_numpy, for analysis functions (wada_diagnostic,
 // extract_boundary_points) that take an Image: every render_* method hands
 // Python a NumPy array, never an Image object (Image itself is not bound),
@@ -145,7 +199,16 @@ PYBIND11_MODULE(cdx, m) {
     py::enum_<CriticalPointFamily>(m, "CriticalPointFamily")
         .value("RelaxedNewtonPower", CriticalPointFamily::RelaxedNewtonPower,
               "Relaxed Newton of z^n-1 -- see the C++ enum's own doc comment for "
-              "the closed-form critical points this generates per pixel.");
+              "the closed-form critical points this generates per pixel. Valid ONLY "
+              "for a map that cdx.relaxed_newton_power_n recognises.")
+        .value("FromMap", CriticalPointFamily::FromMap,
+              "The map's own FREE critical points, per pixel (structurally "
+              "pre-fixed ones, e.g. infinity for a polynomial, dropped). The "
+              "default for every map that is not relaxed Newton.");
+
+    m.def("relaxed_newton_power_n", &relaxed_newton_power_n, py::arg("map"),
+          "n if `map` is structurally relaxed Newton of z^n - 1 "
+          "(((n-a)z^n + a)/(n z^(n-1)) as a function of z and a), else None.");
 
     // ---- ParameterStrategy (Renderer.render_parameter's rational path) -------
     py::enum_<ParameterStrategy>(m, "ParameterStrategy")
@@ -157,9 +220,9 @@ PYBIND11_MODULE(cdx, m) {
               "0 only if none of the free critical orbits settle, else the "
               "FASTEST-to-settle orbit's own smooth value.")
         .value("PerCritical", ParameterStrategy::PerCritical,
-              "Tracks exactly one distinct critical point's own orbit, selected "
-              "by critical_index into distinct_critical_points(a)'s own ordering "
-              "(clamped into range per pixel), ignoring the rest.");
+              "Tracks exactly one free critical point's own orbit: the one "
+              "critical_index selects in RationalMap.critical_point_labels(a) "
+              "order (clamped into range per pixel), ignoring the rest.");
 
     // ---- Map ---------------------------------------------------------------
     py::class_<Map>(m, "Map")
@@ -261,6 +324,8 @@ PYBIND11_MODULE(cdx, m) {
         .def(py::init<std::string>(), py::arg("name"))
         .def_property("name",  &RationalMap::name,  &RationalMap::set_name)
         .def_property("notes", &RationalMap::notes, &RationalMap::set_notes)
+        .def_property("authored_form", &RationalMap::authored_form, &RationalMap::set_authored_form,
+                      "The app's one-line spec of the form this map was built in ('' if typed).")
         .def("add_poly", &RationalMap::add_poly,
              py::arg("coeff"), py::arg("exponent"), py::arg("param_power") = 0,
              py::arg("label") = std::string())
@@ -292,6 +357,77 @@ PYBIND11_MODULE(cdx, m) {
              "and infinity (multiplicity |p-q|-1 when |p-q| >= 2). Total "
              "count is 2*degree(a)-2 (Riemann-Hurwitz). Infinity is "
              "complex(float('inf'), 0).")
+        .def("jet",
+             [](const RationalMap& m, Cplx z, Cplx a) {
+                 const MapJet j = m.jet(z, a);
+                 if (!j.ok) throw std::domain_error("jet: (z, a) is at a pole");
+                 py::dict d;
+                 d["f"] = j.f; d["fz"] = j.fz; d["fzz"] = j.fzz; d["fa"] = j.fa; d["fza"] = j.fza;
+                 return d;
+             },
+             py::arg("z"), py::arg("a"),
+             "dict f, fz, fzz, fa, fza: the exact local 2-jet in (z, a). Raises at a pole.")
+        .def("param_deriv", &RationalMap::param_deriv, py::arg("z"), py::arg("a"),
+             "df/da at (z, a), exact (param_power / parameter-tracking poles / P/Q "
+             "coefficients differentiated forward-mode).")
+        .def("has_parameter", &RationalMap::has_parameter)
+        .def("fraction",
+             [](const RationalMap& m, Cplx a) {
+                 std::vector<Cplx> N, D;
+                 m.fraction(a, N, D);
+                 return py::make_tuple(N, D);
+             },
+             py::arg("a"),
+             "(N, D): the map as N(z)/D(z) at a, coefficients ascending (not reduced).")
+        .def("free_critical_points",
+             [](const RationalMap& m, Cplx a) {
+                 return m.free_critical_points(a, m.distinct_critical_points(a),
+                                               m.free_critical_structure());
+             },
+             py::arg("a"),
+             "distinct_critical_points(a) minus the structurally pre-fixed ones "
+             "(infinity for a polynomial, a pole mapping to a fixed infinity, a "
+             "parameter-independent fixed critical point) -- see the C++ "
+             "FreeCriticalStructure comment for the rule.")
+        .def("critical_point_labels",
+             [](const RationalMap& m, Cplx a) { return m.critical_point_labels(a); },
+             py::arg("a"),
+             "The free critical points at `a` IN LABEL ORDER -- index k is what "
+             "critical_index = k selects in render_parameter (PerCritical) and "
+             "render_parameter_period. Labels are fixed at a base parameter "
+             "a* = 0.618+0.382i by (Re, Im) order and continued along the straight "
+             "segment a* -> a, so the only discontinuities are rays from collision "
+             "points pointing directly away from a*, independent of any viewport. "
+             "See the C++ CriticalLabelBase comment.")
+        .def("critical_label_base",
+             [](const RationalMap& m) {
+                 const CriticalLabelBase b = m.critical_label_base();
+                 py::dict d;
+                 d["a_star"] = b.a_star;
+                 d["points"] = b.points;
+                 d["constant"] = b.constant;
+                 d["expected_degree"] = b.expected_degree;
+                 d["closed_form_free"] = b.closed_form_free;
+                 return d;
+             },
+             "The labelling convention's base (see the C++ CriticalLabelBase "
+             "comment): a dict with a_star (the base parameter, after any "
+             "nudge), points (the free tracked critical points there, in label "
+             "order), constant (critical points do not move with a), "
+             "expected_degree (effective degree of the derivative numerator at "
+             "a_star) and closed_form_free.")
+        .def("deriv_numerator_coefficients", &RationalMap::deriv_numerator_poly, py::arg("a"),
+             "Ascending coefficients of the derivative numerator at `a` "
+             "(P'Q - PQ'): its roots are the finite critical points.")
+        .def("polynomial_coefficients",
+             [](const RationalMap& m, Cplx a) -> py::object {
+                 std::vector<Cplx> c;
+                 if (!m.polynomial_coefficients(a, c)) return py::none();
+                 return py::cast(c);
+             },
+             py::arg("a"),
+             "Ascending coefficients of f at `a` if the map is structurally a "
+             "polynomial, else None.")
         .def("distinct_critical_points", &RationalMap::distinct_critical_points,
              py::arg("a"), py::arg("rel_tol") = 1e-4,
              "critical_points(a), deduplicated to one representative per "
@@ -445,6 +581,37 @@ PYBIND11_MODULE(cdx, m) {
           "when actually building a map, exposed standalone for live-typing "
           "feedback before committing to that.");
 
+    m.def("parse_rational_info", [](const std::string& source) {
+              CanonicalRational cr;
+              std::string error;
+              if (!parse_rational(source, cr, error)) throw std::invalid_argument(error);
+              py::dict d;
+              d["parameters"] = cr.parameters;
+              d["warnings"] = cr.warnings;
+              d["degree_p"] = static_cast<int>(cr.P.coeffs.size()) - 1;
+              d["degree_q"] = static_cast<int>(cr.Q.coeffs.size()) - 1;
+              return d;
+          }, py::arg("source"),
+          "Like parse_rational_parameters, but returns a dict: 'parameters', "
+          "'warnings' (non-fatal parse notes, e.g. a special polynomial of "
+          "degree above 25), and the STRUCTURAL degrees 'degree_p'/'degree_q' "
+          "of the canonical numerator/denominator (-1 for the zero "
+          "polynomial; no common-factor cancellation).");
+
+    m.def("parse_rational_coefficients",
+          [](const std::string& source, const std::map<std::string, Cplx>& params) {
+              CanonicalRational cr;
+              std::string error;
+              if (!parse_rational(source, cr, error)) throw std::invalid_argument(error);
+              std::vector<Cplx> P, Q;
+              for (const auto& c : cr.P.coeffs) P.push_back(c->eval(params));
+              for (const auto& c : cr.Q.coeffs) Q.push_back(c->eval(params));
+              return py::make_tuple(P, Q);
+          }, py::arg("source"), py::arg("params") = std::map<std::string, Cplx>{},
+          "(P, Q): the canonical numerator and denominator coefficients "
+          "(ascending powers of z), each evaluated with `params` bound "
+          "(unbound parameters evaluate as 0). For tests and diagnostics.");
+
     // ---- ComposedMap (cdx/composed.hpp) ----------------------------------------
     py::class_<ComposedStage>(m, "ComposedStage")
         .def(py::init([](const RationalMap& map, Cplx param, int repeat) {
@@ -580,6 +747,136 @@ PYBIND11_MODULE(cdx, m) {
                    (t.is_cancelled() ? "True>" : "False>");
         });
 
+    // ---- detection (cdx/detection.hpp) -------------------------------------------
+    py::class_<PreimageResult>(m, "PreimageResult")
+        .def_readonly("levels", &PreimageResult::levels)
+        .def_readonly("total", &PreimageResult::total)
+        .def_readonly("capped", &PreimageResult::capped)
+        .def_readonly("cancelled", &PreimageResult::cancelled)
+        .def_readonly("max_residual", &PreimageResult::max_residual);
+    py::class_<FinderResult>(m, "FinderResult")
+        .def_readonly("converged", &FinderResult::converged)
+        .def_readonly("cancelled", &FinderResult::cancelled)
+        .def_readonly("kind", &FinderResult::kind)
+        .def_readonly("a", &FinderResult::a)
+        .def_readonly("z", &FinderResult::z)
+        .def_readonly("critical_index", &FinderResult::critical_index)
+        .def_readonly("period", &FinderResult::period)
+        .def_readonly("preperiod", &FinderResult::preperiod)
+        .def_readonly("p", &FinderResult::p)
+        .def_readonly("q", &FinderResult::q)
+        .def_readonly("multiplier", &FinderResult::multiplier)
+        .def_readonly("iterations", &FinderResult::iterations)
+        .def_readonly("residual", &FinderResult::residual)
+        .def_readonly("method", &FinderResult::method)
+        .def_readonly("message", &FinderResult::message)
+        .def_property_readonly("certainty", &FinderResult::certainty)
+        .def("__repr__", [](const FinderResult& r) {
+            return "<cdx.FinderResult " + r.kind + (r.converged ? " a=(" + std::to_string(r.a.real()) +
+                   "," + std::to_string(r.a.imag()) + ") " + r.certainty() : " failed: " + r.message) + ">";
+        });
+    auto cancel_ptr = [](std::shared_ptr<CancelToken> c) -> const std::atomic<bool>* {
+        return c ? c->ptr() : nullptr;
+    };
+    m.def("preimages",
+          [cancel_ptr](const RationalMap& map, Cplx a, Cplx w, int depth, int max_points,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return preimages(map, a, w, depth, max_points, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a"), py::arg("w"), py::arg("depth"), py::arg("max_points") = 4096,
+          py::arg("cancel") = nullptr,
+          "Level-1..depth pre-images of w (complex('inf') for infinity); see cdx/detection.hpp.");
+    m.def("choose_critical_index", &choose_critical_index, py::arg("map"), py::arg("a"),
+          py::arg("budget") = 500);
+    m.def("detected_period", &detected_period, py::arg("map"), py::arg("a"),
+          py::arg("critical_index"), py::arg("budget") = 2000);
+    m.def("find_centre",
+          [cancel_ptr](const RationalMap& map, Cplx a0, int period, int critical_index,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_centre(map, a0, period, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a0"), py::arg("period"), py::arg("critical_index") = 0,
+          py::arg("cancel") = nullptr);
+    m.def("find_bifurcation",
+          [cancel_ptr](const RationalMap& map, Cplx centre, int period, int p, int q,
+                       int critical_index, std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_bifurcation(map, centre, period, p, q, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("centre"), py::arg("period"), py::arg("p"), py::arg("q"),
+          py::arg("critical_index") = 0, py::arg("cancel") = nullptr,
+          "p = 0, q = 1: the component's root (lambda = 1).");
+    m.def("find_misiurewicz",
+          [cancel_ptr](const RationalMap& map, Cplx a0, int k, int p, int critical_index,
+                       std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return find_misiurewicz(map, a0, k, p, critical_index, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("a0"), py::arg("preperiod"), py::arg("period"),
+          py::arg("critical_index") = 0, py::arg("cancel") = nullptr);
+    m.def("component_boundary",
+          [cancel_ptr](const RationalMap& map, Cplx centre, int period, int critical_index,
+                       int samples, std::shared_ptr<CancelToken> cancel) {
+              py::gil_scoped_release release;
+              return component_boundary(map, centre, period, critical_index, samples, cancel_ptr(cancel));
+          },
+          py::arg("map"), py::arg("centre"), py::arg("period"), py::arg("critical_index") = 0,
+          py::arg("samples") = 128, py::arg("cancel") = nullptr);
+
+    // ---- rational forms (cdx/forms.hpp) ----------------------------------------
+    py::class_<RootCluster>(m, "RootCluster")
+        .def(py::init([](Cplx point, int multiplicity) {
+                 RootCluster r; r.point = point; r.multiplicity = multiplicity; return r;
+             }), py::arg("point"), py::arg("multiplicity") = 1)
+        .def_readwrite("point", &RootCluster::point)
+        .def_readwrite("multiplicity", &RootCluster::multiplicity)
+        .def_readwrite("spread", &RootCluster::spread)
+        .def("__repr__", [](const RootCluster& r) {
+            return "<cdx.RootCluster (" + std::to_string(r.point.real()) + "," +
+                   std::to_string(r.point.imag()) + ") x" + std::to_string(r.multiplicity) + ">";
+        });
+    py::class_<FactoredForm>(m, "FactoredForm")
+        .def(py::init<>())
+        .def_readwrite("k", &FactoredForm::k)
+        .def_readwrite("zeros", &FactoredForm::zeros)
+        .def_readwrite("poles", &FactoredForm::poles)
+        .def_readwrite("cancelled", &FactoredForm::cancelled)
+        .def_readonly("rel_tol", &FactoredForm::rel_tol)
+        .def_readwrite("N", &FactoredForm::N)
+        .def_readwrite("D", &FactoredForm::D)
+        .def("is_zero", &FactoredForm::is_zero)
+        .def("numerator_degree", &FactoredForm::numerator_degree)
+        .def("denominator_degree", &FactoredForm::denominator_degree)
+        .def("degree", &FactoredForm::degree)
+        .def("eval", &FactoredForm::eval, py::arg("z"))
+        .def("expand", [](const FactoredForm& f) {
+            std::vector<Cplx> N, D; f.expand(N, D); return py::make_tuple(N, D);
+        }, "(N, D), ascending coefficients, multiplied out exactly.");
+    py::class_<PrincipalPart>(m, "PrincipalPart")
+        .def(py::init([](Cplx pole, std::vector<Cplx> r) {
+                 PrincipalPart p; p.pole = pole; p.r = std::move(r); return p;
+             }), py::arg("pole"), py::arg("r"))
+        .def_readwrite("pole", &PrincipalPart::pole)
+        .def_readwrite("r", &PrincipalPart::r, "r[s-1] multiplies 1/(z - pole)^s")
+        .def_property_readonly("order", &PrincipalPart::order);
+    py::class_<PartialFractions>(m, "PartialFractions")
+        .def(py::init<>())
+        .def_readwrite("poly", &PartialFractions::poly)
+        .def_readwrite("parts", &PartialFractions::parts)
+        .def("eval", &PartialFractions::eval, py::arg("z"))
+        .def("expand", [](const PartialFractions& f) {
+            std::vector<Cplx> N, D; f.expand(N, D); return py::make_tuple(N, D);
+        }, "(N, D), ascending coefficients, over the common denominator.");
+    m.def("root_clusters", &root_clusters, py::arg("coeffs"), py::arg("rel_tol") = 1e-8,
+          "Distinct roots of a polynomial (ascending coefficients) with multiplicity.");
+    m.def("factor_fraction", &factor_fraction, py::arg("N"), py::arg("D"), py::arg("rel_tol") = 1e-8);
+    m.def("partial_fractions", &partial_fractions, py::arg("factored"));
+    m.def("factored_form", &factored_form, py::arg("map"), py::arg("a"), py::arg("rel_tol") = 1e-8);
+    m.def("partial_fraction_form", &partial_fraction_form, py::arg("map"), py::arg("a"),
+          py::arg("rel_tol") = 1e-8);
+
     // ---- Renderer ----------------------------------------------------------
     py::class_<Renderer>(m, "Renderer")
         .def(py::init<>())
@@ -611,21 +908,28 @@ PYBIND11_MODULE(cdx, m) {
              "Recentre on target and divide the half-width by factor.")
         .def_property_readonly("precision_floor", &Renderer::precision_floor,
              "Smallest half-width the double grid still resolves.")
+        .def_property("_reconciled_parameter_path", &Renderer::reconciled_parameter_path,
+             &Renderer::set_reconciled_parameter_path,
+             "INTERNAL, not a user setting: True switches parameter / parameter_basin / "
+             "parameter_period back to the old per-pixel attractor-reconciliation path, "
+             "kept only as a test oracle and for A/B timing (see Renderer::"
+             "set_reconciled_parameter_path).")
 
         .def("render_julia",
              [](const Renderer& r, std::shared_ptr<CancelToken> cancel,
                 const std::vector<Cycle>& cycles) {
                  const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
-                 Image labels;
-                 py::array_t<double> values_arr, labels_arr;
+                 Image labels, escaped;
+                 py::array_t<double> values_arr, labels_arr, escaped_arr;
                  {
                      py::gil_scoped_release release;   // let other threads run
-                     Image img = r.render_julia(cp, cycles, &labels);
+                     Image img = r.render_julia(cp, cycles, &labels, &escaped);
                      py::gil_scoped_acquire acquire;
                      values_arr = image_to_numpy(std::move(img));
                      labels_arr = image_to_numpy(std::move(labels));
+                     escaped_arr = image_to_numpy(std::move(escaped));
                  }
-                 return py::make_tuple(values_arr, labels_arr);
+                 return py::make_tuple(values_arr, labels_arr, escaped_arr);
              },
              py::arg("cancel") = nullptr, py::arg("cycles") = std::vector<Cycle>{},
              "Julia set of the bound map -- TWO PATHS (see Renderer::render_julia's "
@@ -639,7 +943,10 @@ PYBIND11_MODULE(cdx, m) {
              "0 = unresolved; labels = which attractor's Cycle.id each pixel "
              "reached, 0 = unresolved) -- the SAME (primary, shading-channel) "
              "split render_basin already returns, for the SAME reason (per-basin "
-             "hue + rate-based shading). Pass a CancelToken to make this "
+             "hue + rate-based shading). Returns (values, labels, escaped): `escaped` "
+             "is 1.0 where the pixel escaped/resolved -- THE escape status; the "
+             "smooth value is a shade only and may be <= 0 for fast escapes. "
+             "Pass a CancelToken to make this "
              "interruptible from another thread; on cancellation the (partial) "
              "result should be discarded, not displayed.")
 
@@ -647,28 +954,36 @@ PYBIND11_MODULE(cdx, m) {
              [](const Renderer& r, std::shared_ptr<CancelToken> cancel,
                 ParameterStrategy strategy, int critical_index) {
                  const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
-                 py::array_t<double> arr;
+                 Image escaped;
+                 py::array_t<double> arr, escaped_arr;
                  {
                      py::gil_scoped_release release;
-                     Image img = r.render_parameter(cp, strategy, critical_index);
+                     Image img = r.render_parameter(cp, strategy, critical_index, &escaped);
                      py::gil_scoped_acquire acquire;
                      arr = image_to_numpy(std::move(img));
+                     escaped_arr = image_to_numpy(std::move(escaped));
                  }
-                 return arr;
+                 return py::make_tuple(arr, escaped_arr);
              },
              py::arg("cancel") = nullptr, py::arg("strategy") = ParameterStrategy::Slowest,
              py::arg("critical_index") = 0,
              "Parameter plane (Mandelbrot / multibrot / McMullenbrot / a Custom "
              "rational family). TWO PATHS (see Renderer::render_parameter's own "
-             "doc comment): a CERTIFIED polynomial keeps the pre-Stage-1 escape-"
-             "time form, escape_radius-governed (a VISUALIZATION knob, not an "
-             "invariant of the map) -- `strategy`/`critical_index` are ignored. A "
+             "doc comment): a CERTIFIED polynomial is escape-time of its FREE "
+             "critical orbits -- one orbit for z^d + a (strategy ignored), every "
+             "free orbit combined by `strategy` when there are several (Slowest: "
+             "0 iff some orbit is bounded; Fastest: 0 iff none escapes, the "
+             "connectedness locus; PerCritical: the critical_index orbit). A "
              "RATIONAL map (has poles) is sphere-aware and multi-critical: EVERY "
              "free critical point is classified against the complete attractor "
              "set (fixed point, cycle, or infinity), and `strategy` (a "
              "ParameterStrategy) combines their smooth chordal rates into the "
              "one value each pixel gets; escape_radius plays no role there at "
-             "all. `critical_index` only matters for ParameterStrategy.PerCritical.")
+             "all. `critical_index` only matters for ParameterStrategy.PerCritical. "
+             "Returns (values, escaped): `escaped` is 1.0 where the pixel escaped/"
+             "resolved under `strategy` (Slowest: every free orbit; Fastest: any; "
+             "PerCritical: the selected one) -- THE escape status; values may be "
+             "any real number (0 where not escaped).")
 
         .def("render_parameter_basin",
              [](const Renderer& r, std::shared_ptr<CancelToken> cancel) {
@@ -708,43 +1023,100 @@ PYBIND11_MODULE(cdx, m) {
 
         .def("render_parameter_period",
              [](const Renderer& r, CriticalPointFamily seed_family, int n,
-                std::shared_ptr<CancelToken> cancel) {
+                std::shared_ptr<CancelToken> cancel, int critical_index) {
                  const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
-                 Image undetermined, is_infinity;
-                 py::array_t<double> periods_arr, undetermined_arr, is_infinity_arr;
+                 Image undetermined, is_infinity, mixed;
+                 py::array_t<double> periods_arr, undetermined_arr, is_infinity_arr, mixed_arr;
                  {
                      py::gil_scoped_release release;
                      Image img = r.render_parameter_period(seed_family, n, cp, &undetermined,
-                                                           &is_infinity);
+                                                           &is_infinity, critical_index, &mixed);
                      py::gil_scoped_acquire acquire;
                      periods_arr = image_to_numpy(std::move(img));
                      undetermined_arr = image_to_numpy(std::move(undetermined));
                      is_infinity_arr = image_to_numpy(std::move(is_infinity));
+                     mixed_arr = image_to_numpy(std::move(mixed));
                  }
-                 return py::make_tuple(periods_arr, undetermined_arr, is_infinity_arr);
+                 return py::make_tuple(periods_arr, undetermined_arr, is_infinity_arr, mixed_arr);
              },
              py::arg("seed_family"), py::arg("n"), py::arg("cancel") = nullptr,
+             py::arg("critical_index") = 0,
              "Parameter_period: each pixel is a parameter value; returns (periods, "
-             "undetermined, is_infinity). periods is the PERIOD (measured in the "
-             "raw z-plane -- see per_seed_outcomes, never a symmetry quotient) of "
-             "the attracting cycle a TRACKED critical orbit converges to, where "
-             "`seed_family` (a CriticalPointFamily) supplies that orbit's closed-"
-             "form location per pixel -- deliberately NOT RationalMap.distinct_"
-             "critical_points(a) the way Parameter_basin uses, since that includes "
-             "critical points structurally unrelated to the tracked orbit (see "
-             "Renderer.render_parameter_period's own C++ doc comment for a measured "
-             "example). `n` is the family's own structural parameter (e.g. the "
-             "power in relaxed-Newton-of-z^n-1; for that family it equals map."
-             "degree(a) exactly, if the caller only has the map itself). "
-             "undetermined is 1.0 where no tracked seed resolved within budget "
-             "(a genuine residual -- Siegel/Herman/parabolic -- never a fabricated "
+             "undetermined, is_infinity, mixed). periods is the PERIOD (measured "
+             "in the raw z-plane -- see per_seed_outcomes, never a symmetry "
+             "quotient) of the attracting cycle a TRACKED critical orbit converges "
+             "to. `seed_family` picks the seeds: FromMap (the map's own free "
+             "critical points; the period of the one selected by critical_index) "
+             "for any map, or RelaxedNewtonPower (closed form, `n` = the power) "
+             "ONLY for a map cdx.relaxed_newton_power_n recognises. undetermined "
+             "is 1.0 where the tracked orbit did not resolve within budget (a "
+             "genuine residual -- Siegel/Herman/parabolic -- never a fabricated "
              "period); is_infinity is 1.0 where the resolved cycle is the point at "
-             "infinity, kept OUT of `periods`' own value and its golden-hue color "
-             "family. At most one of the two is ever 1.0 for the same pixel. "
+             "infinity, kept OUT of `periods`' own value. At most one of the two "
+             "is ever 1.0 for the same pixel. mixed (FromMap only) is 1.0 where "
+             "the resolved free critical orbits reached different cycles. "
              "Escape-radius-free. Requires a Custom-wrapped map -- degrades to an "
-             "honest all-undetermined image otherwise. CURRENTLY SUPPORTS EXACTLY "
-             "ONE seed_family (RelaxedNewtonPower) -- see CriticalPointFamily's "
-             "own doc comment before calling this on any other map shape.")
+             "honest all-undetermined image otherwise.")
+
+        .def("render_parameter_targets",
+             [](const Renderer& r, const std::string& seed,
+                const std::vector<std::pair<std::string, std::string>>& targets, double tol,
+                std::shared_ptr<CancelToken> cancel, const std::string& seed_kind, int seed_index) {
+                 TargetSeed sd;
+                 const std::string k = trim_lower(seed_kind);
+                 if (k == "expression" || k.empty()) {
+                     sd.kind = TargetSeed::Kind::Expression;
+                     sd.expr = compile_or_throw(seed, "seed");
+                 } else if (k == "critical_point") {
+                     sd.kind = TargetSeed::Kind::FreeCriticalPoint;
+                 } else if (k == "critical_value") {
+                     sd.kind = TargetSeed::Kind::CriticalValue;
+                 } else {
+                     throw py::value_error("seed_kind must be expression, critical_point or critical_value");
+                 }
+                 sd.index = seed_index;
+                 const std::vector<Target> ts = parse_targets(targets);
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 TargetsResult res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_parameter_targets(sd, ts, tol, cp);
+                 }
+                 return targets_to_python(std::move(res));
+             },
+             py::arg("seed") = "0", py::arg("targets"), py::arg("tol") = 1e-8,
+             py::arg("cancel") = nullptr, py::arg("seed_kind") = "expression",
+             py::arg("seed_index") = 0,
+             "Targets (fate) colouring, parameter plane. Each pixel is a parameter a; "
+             "the seed (an expression in a, or with seed_kind critical_point / "
+             "critical_value the free critical point / its image with critical_index "
+             "seed_index) is iterated max_iter steps and classified against `targets`, "
+             "a list of (value, match): value an expression in a or 'inf'/'\u221e', "
+             "match 'converges' (onto an attracting cycle with a point chordally "
+             "within tol of the value) or 'lands' (some iterate z_n, n >= 1, within "
+             "tol). Returns (labels, smooth, period, conflicts): labels the first "
+             "matching row's index, -1 = another attracting cycle, -2 = undecided; "
+             "smooth the smooth iteration count; period the settled cycle's period "
+             "(0 if none); conflicts the number of pixels where two or more rows "
+             "matched.")
+
+        .def("render_julia_targets",
+             [](const Renderer& r, const std::vector<std::pair<std::string, std::string>>& targets,
+                double tol, std::shared_ptr<CancelToken> cancel) {
+                 const std::vector<Target> ts = parse_targets(targets);
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 TargetsResult res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_julia_targets(ts, tol, cp);
+                 }
+                 return targets_to_python(std::move(res));
+             },
+             py::arg("targets"), py::arg("tol") = 1e-8, py::arg("cancel") = nullptr,
+             "Targets (fate) colouring, dynamical plane: the seed is the pixel z, the "
+             "targets are evaluated once at the bound parameter. Same targets format "
+             "and return value as render_parameter_targets. A composed map has no "
+             "compiled form: every pixel is undecided (-2).")
 
         .def("render_basin",
              [](const Renderer& r, const std::vector<Cycle>& cycles,
@@ -864,7 +1236,8 @@ PYBIND11_MODULE(cdx, m) {
     py::class_<SeedOutcome>(m, "SeedOutcome")
         .def_readonly("period",      &SeedOutcome::period)
         .def_readonly("is_infinity", &SeedOutcome::is_infinity)
-        .def_readonly("resolved",    &SeedOutcome::resolved);
+        .def_readonly("resolved",    &SeedOutcome::resolved)
+        .def_readonly("cycle",       &SeedOutcome::cycle);
 
     m.def("per_seed_outcomes", &per_seed_outcomes, py::arg("seeds"), py::arg("map"), py::arg("a"),
           py::arg("opts") = FindAttractorsOptions{},
@@ -880,6 +1253,12 @@ PYBIND11_MODULE(cdx, m) {
           "case, never a fabricated period. period is measured in the raw "
           "z-plane, never a symmetry quotient. This is what Renderer."
           "render_parameter_period uses per pixel.");
+
+    m.def("polynomial_escape_radius", &polynomial_escape_radius, py::arg("coeffs"),
+          "Certified escape radius rho of the polynomial with these ASCENDING "
+          "coefficients: the positive root of |a_d| r^d - sum_{k<d} |a_k| r^k - r. "
+          "Any orbit with |z| > rho escapes to infinity. Every polynomial "
+          "escape-time path escapes at max(rho, settings.escape_radius).");
 
     m.def("polynomial_escape_certified", &polynomial_escape_certified, py::arg("map"),
           "True iff `map` has no poles anywhere (structurally -- independent of the "

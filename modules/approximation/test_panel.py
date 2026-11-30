@@ -104,6 +104,58 @@ def main():
         check(len(files) == 3 and all(os.path.exists(os.path.join(tmp, f)) for f in files),
               "target, basin and certified images saved")
 
+    print("\nprescribed fixed points:")
+    from modules.approximation.panel import parse_complex
+    check(parse_complex("-2+1i") == -2 + 1j and parse_complex("") is None and parse_complex("3i") == 3j
+          and abs(parse_complex("2@90") - 2j) < 1e-12 and parse_complex("−i") == -1j,
+          "λ entries: a+bi, i shorthand, polar |λ|@degrees, blank = none")
+    panel.load_image(os.path.join(REF, "disk.png"))
+    panel.size_spin.setValue(40)
+    panel.order_spin.setValue(4)
+    panel.views.setCurrentWidget(panel.target_canvas)
+    panel.target_canvas.resize(400, 400)
+    panel.fp_pick_button.setChecked(True)
+    pt = panel.target_canvas.widget_point(0.6 + 0.0137j)
+    panel.target_canvas.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, pt, pt,
+                                                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                                                    Qt.KeyboardModifier.NoModifier))
+    panel.fp_pick_button.setChecked(False)
+    picked = panel.fixed_points()
+    check(len(picked) == 1 and abs(picked[0][0] - (0.6 + 0.0137j)) < 0.01 and picked[0][1] is None,
+          f"Pick on image adds p where the Target view is clicked ({picked})")
+    check(len(panel.target_canvas._marks) == 1, "...and marks it on the view")
+    # Exactly on the boundary pixel edge, with a multiplier.
+    panel.fp_table.item(0, 1).setText("0.6+0.0137i")
+    panel.fp_table.item(0, 2).setText("-2+1i")
+    panel.add_fixed_point(-0.6 + 0.0137j, use=False)
+    check(panel.options()["fixed_points"] == [(0.6 + 0.0137j, -2 + 1j)], "unchecked rows are not used")
+    panel.build()
+    check(settle(panel), "the constrained build finishes")
+    pr = panel.info["prescribed"]
+    cm = panel.r.cdx_composed()
+    check(abs(cm.eval(0.6 + 0.0137j) - (0.6 + 0.0137j)) < 1e-10 and abs(cm.deriv(0.6 + 0.0137j) - (-2 + 1j)) < 1e-7,
+          "the built map has the prescribed fixed point and multiplier")
+    row = [panel.fp_table.item(0, c).text() for c in range(3, 8)]
+    check(row[2] == "repelling" and "Julia" in row[3] and row[0] and row[4],
+          f"the row shows |r(p) − p|, r′(p), type, basin and correction: {row}")
+    check(panel.fp_table.item(1, 3).text() == "", "the unused row shows nothing")
+    check(panel.fp_outcome.isVisible() and pr["outcome"] == "still certified"
+          and panel.fp_outcome.text().startswith("Still certified."),
+          f"the outcome is shown: {panel.fp_outcome.text()!r}")
+    check("Prescribed" in panel.report_text.toPlainText(), "...and in the Report tab")
+    panel.fp_table.item(0, 2).setText("-3+0i")
+    check(panel.fp_table.item(0, 3).text() == "", "editing a row clears its stale results")
+    panel.add_fixed_point(0.6 + 0.0137j, 5)
+    panel.fp_table.item(0, 2).setText("1")
+    panel.build()
+    settle(panel)
+    check(panel.status_label.text().startswith("Fixed points refused:") and "different multipliers"
+          in panel.status_label.text(), f"a conflict is refused with the reason: {panel.status_label.text()!r}")
+    while panel.fp_table.rowCount():
+        panel.fp_table.selectRow(0)
+        panel.remove_fixed_point()
+    check(panel.fixed_points() == [] and "fixed_points" not in panel.options(), "Remove empties the table")
+
     print("\ncancel:")
     panel.load_image(os.path.join(REF, "spiral.png"))
     panel.size_spin.setValue(128)
@@ -120,18 +172,29 @@ def main():
     window = SandboxWindow()
     widget, title = make_panel(window)
     index = window.add_panel(widget, title)
-    check(window.tabs.tabText(index) == "Approximation" and window.tabs.widget(index) is widget,
-          "make_panel + add_panel put the tab in the window")
+    check(window.workspace_widget("approximation") is widget
+          and window.workspaces.indexOf(window._workspace_keys["approximation"]) == index
+          and not window.top_bar.workspace_switch.isHidden()
+          and window.top_bar.workspace_switch.labels() == ["Explore", "Approximation"],
+          "make_panel + add_panel register Approximation as a workspace next to Explore")
     import phoenix
     check(len(phoenix._module_panels()) == 1, "phoenix.py finds the Approximation panel")
 
     # Controls registry: the tab documents its own controls in the Info tab,
     # and each documented gesture does what it says on the Basins canvas.
     info = window.info_panel.toPlainText()
-    check(all(e.action in info for e in widget.controls) and "Approximation tab" in info,
+    check(all(e.action in info for e in widget.controls) and "Approximation workspace" in info,
           "add_panel puts the Approximation tab's controls into the Info tab")
-    check(window.tabs.widget(window.tabs.count() - 1) is window.info_panel,
-          "Info stays the last tab after the Approximation tab is added")
+    from modules.approximation.panel import EMPTY_BASINS, EMPTY_CERTIFIED, EMPTY_TARGET
+    check(widget.target_canvas._message == EMPTY_TARGET and widget.basin_canvas._message == EMPTY_BASINS
+          and widget.certified_canvas._message == EMPTY_CERTIFIED
+          and all("\n" not in m for m in (EMPTY_TARGET, EMPTY_BASINS, EMPTY_CERTIFIED))
+          and widget.report_text.placeholderText(),
+          "each empty view shows one centered line saying what to do")
+    from app import theme as _theme
+    widget.target_canvas.resize(120, 120)
+    corner = widget.target_canvas.grab().toImage().pixelColor(2, 2)
+    check(corner == _theme.color("bg"), "empty canvases use the theme background, not white")
     canvas = widget.basin_canvas
     canvas._interactive = True
     canvas.set_image(QImage(64, 64, QImage.Format.Format_RGB32), (-1.0, 1.0, -1.0, 1.0))

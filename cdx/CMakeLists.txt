@@ -10,12 +10,31 @@ endif()
 
 # -O3 plus warnings. Deliberately NOT -ffast-math: the escape and NaN guards
 # rely on IEEE semantics.
+#
+# -ffp-contract=off: no fused multiply-add contraction. Without it the result
+# of the same arithmetic depends on the target, not the source: AppleClang on
+# arm64 contracts by default, and so does GCC (GNU mode) wherever the baseline
+# ISA has FMA (Ubuntu 26.04's GCC 15), while x86-64 macOS and MSVC do not.
+# Different evaluation forms of one polynomial (the built-in Family formula
+# 2*a*b vs CompiledMap's Horner zr*zi + zi*zr) are bit-identical in plain
+# IEEE double but not once one side is fused, and the renders and tests that
+# compare them (test_rational_pq's BYTE-IDENTICAL acceptance check) then
+# differ per platform. Every operation rounds once, as written, everywhere.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
-  add_compile_options(-O3 -Wall -Wextra)
+  add_compile_options(-O3 -Wall -Wextra -ffp-contract=off)
+endif()
+
+# MSVC defines M_PI (used by several tests) only with _USE_MATH_DEFINES.
+# /utf-8: read the sources as UTF-8 and keep narrow literals UTF-8. Without it
+# MSVC encodes "\u221e" in the ANSI code page (where there is no infinity
+# sign), so the bindings' "∞" target never matched what Python sends.
+if(MSVC)
+  add_compile_definitions(_USE_MATH_DEFINES)
+  add_compile_options(/utf-8)
 endif()
 
 # ---- core library -----------------------------------------------------------
-add_library(cdx_core STATIC src/renderer.cpp src/expr.cpp src/rational.cpp src/roots.cpp src/analysis.cpp src/rational_parser.cpp src/composed.cpp)
+add_library(cdx_core STATIC src/renderer.cpp src/expr.cpp src/rational.cpp src/roots.cpp src/analysis.cpp src/rational_parser.cpp src/special_polys.cpp src/composed.cpp src/critical_orbits.cpp src/detection.cpp src/forms.cpp)
 target_include_directories(cdx_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 find_package(Threads REQUIRED)
@@ -48,6 +67,9 @@ target_link_libraries(cdx_test_rational_pq PRIVATE cdx_core)
 
 add_executable(cdx_test_rational_params test/test_rational_params.cpp)
 target_link_libraries(cdx_test_rational_params PRIVATE cdx_core)
+
+add_executable(cdx_test_special_polys test/test_special_polys.cpp)
+target_link_libraries(cdx_test_special_polys PRIVATE cdx_core)
 
 add_executable(cdx_test_composed test/test_composed.cpp)
 target_link_libraries(cdx_test_composed PRIVATE cdx_core)
