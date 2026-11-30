@@ -3180,10 +3180,17 @@ class FamilyThumbnailer(QObject):
     def pending(self) -> int:
         return len(self._pending)
 
-    def shutdown(self) -> None:
+    def shutdown(self, drain_ms: int = 0) -> None:
+        """Cancel every pending thumbnail: a cancelled task never emits. With
+        drain_ms, also wait (bounded) for renders already in progress -- one
+        can't be interrupted, and at app quit one still running when Python
+        tears the Qt objects down would otherwise outlive them. Cancelled
+        tasks still queued return at once."""
         for task in self._pending.values():
             task.cancelled = True
         self._pending.clear()
+        if drain_ms:
+            self._pool.waitForDone(drain_ms)
 
 
 class ExportImageDialog(QDialog):
@@ -5765,6 +5772,20 @@ class SandboxWindow(QMainWindow):
 
     # ---- shutdown ------------------------------------------------------------------
     def closeEvent(self, event) -> None:
+        self.shutdown()
+        if self._layout_settings is not None:
+            self.save_layout(self._layout_settings)
+        super().closeEvent(event)
+
+    def shutdown(self, drain_ms: int = 0) -> None:
+        """Stop background work. Runs from closeEvent AND from the app's
+        aboutToQuit (main() connects it, with drain_ms), because a quit
+        doesn't always close the window first -- the launch self-test's
+        app.exit() never does -- and a thumbnail render left uncancelled then
+        emits into a deleted signal source (seen on a slow Intel Mac).
+        Idempotent: a second call finds nothing left to cancel. drain_ms > 0
+        also waits that long for in-progress thumbnails; closeEvent passes
+        none, so closing the window stays immediate."""
         # Cancel everything still running and close right away, rather than
         # calling self._thread_pool.waitForDone() -- with cancellation,
         # per-column checking bounds a worker thread's remaining work to
@@ -5778,16 +5799,13 @@ class SandboxWindow(QMainWindow):
             self._debounce_timers[pane].stop()
             for task in pane.pending_tasks.values():
                 task.cancel.cancel()
-        self.thumbnailer.shutdown()
+        self.thumbnailer.shutdown(drain_ms)
         if getattr(self, "_finder_cancel", None) is not None:
             self._finder_cancel.cancel()
         for panel in self._extra_panels:
             shutdown = getattr(panel, "shutdown", None)
             if callable(shutdown):
                 shutdown()
-        if self._layout_settings is not None:
-            self.save_layout(self._layout_settings)
-        super().closeEvent(event)
 
 
 def main(extra_panels=()) -> None:
@@ -5800,6 +5818,7 @@ def main(extra_panels=()) -> None:
     for factory in extra_panels:
         widget, title = factory(window)
         window.add_panel(widget, title)   # placement: the widget's own `placement`, else sidebar
+    app.aboutToQuit.connect(lambda: window.shutdown(drain_ms=3000))   # a quit needn't close the window
     window.show()
     if os.environ.get("CDX_VERIFY_LAUNCH_SELFTEST"):
         # A packaged build "launching" only means something if a real
