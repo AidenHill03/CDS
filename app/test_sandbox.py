@@ -3418,6 +3418,28 @@ def main() -> None:
     window._on_settings_applied(dataclasses.replace(window.session.settings, color_palette=old_palette))
     wait_for(lambda: window.thumbnailer.pending() == 0, timeout_ms=60000)
 
+    # A quit with thumbnails in flight (the launch self-test's app.exit() on a
+    # slow Mac): shutdown(drain_ms) cancels them, waits out the renders already
+    # running, and nothing is delivered afterwards -- once leaked, a render
+    # finishing after teardown emitted into a deleted signal source.
+    from app.sandbox import FamilyThumbnailer
+    quitter = FamilyThumbnailer(lambda: window.session.settings,
+                                lambda: window.session.render_settings, lambda: 1.0)
+    delivered: list[str] = []
+    quitter.ready.connect(delivered.append)
+    sandbox_module._FAMILY_THUMBNAIL_CACHE.clear()
+    for name in sandbox_module.PRESET_FAMILY_NAMES:
+        quitter.icon(name, window.session.library.find(name))
+    in_flight = quitter.pending()
+    t0 = time.perf_counter()
+    quitter.shutdown(drain_ms=30000)
+    drain_time = time.perf_counter() - t0
+    QTest.qWait(50)
+    check(in_flight > 0 and quitter.pending() == 0 and quitter._pool.activeThreadCount() == 0
+          and not delivered,
+          f"shutdown(drain_ms) at quit: {in_flight} in-flight thumbnails cancelled, no thread "
+          f"left running after {drain_time * 1000:.0f} ms, nothing delivered afterwards")
+
     # ---- a family's parameter view: stored on save, applied on load ------------------
     param_pane = next(p for p in window.panes if p.render_mode in sandbox_module.PARAMETER_PLANE_MODES)
     saved_view = cdx.Viewport(complex(-0.1234, 0.6543), 0.0425, param_pane.viewport.resolution)
