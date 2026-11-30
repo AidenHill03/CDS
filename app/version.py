@@ -5,5 +5,5 @@ one place to bump for a release, not three.
 """
 
 PRODUCT_NAME = "Project Phoenix"
-VERSION = "0.5.0-beta"
+VERSION = "0.9.0-beta.1"
 AUTHOR = "Aiden Hill"

@@ -27,6 +27,20 @@ jobs:
         with:
           python-version: "3.12"
 
+      # A tag build must be the version the app says it is: the tag is
+      # v + app/version.py's VERSION, or nothing is built or released. (They
+      # drifted once: v0.5.0-beta.5 shipped an app reporting 0.5.0-beta.)
+      - name: Tag matches app/version.py
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          want="v$(python -c "import runpy; print(runpy.run_path('app/version.py')['VERSION'])")"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match app/version.py (expected $want)"
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME matches app/version.py"
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
