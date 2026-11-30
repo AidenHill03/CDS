@@ -39,13 +39,16 @@ FIELD_GROUPS = {
     "Green's function": ["greens_potential", "greens_band_width", "greens_period_bands",
                         "greens_contour"],
     "Parameter plane": ["parameter_strategy", "parameter_critical_index"],
-    "Lyapunov": ["lyapunov_metric", "lyapunov_burn_in", "lyapunov_n"],
+    "Lyapunov": ["lyapunov_metric", "lyapunov_burn_in", "lyapunov_n", "lyapunov_strategy"],
+    "Lyapunov colours": ["lyapunov_colormap", "lyapunov_clamp"],
     "Navigation": ["param_marker_step", "param_marker_rate"],
     "Cache": ["cache_budget_bytes"],
 }
 
 # A one-line note shown under a field's widget.
 FIELD_NOTES = {
+    "lyapunov_strategy": "Max/Min over the free critical orbits, or the one numbered by "
+                         "the critical index (Parameter plane).",
     "lyapunov_metric": "Spherical: f# is finite at poles and ∞, and χ = −∞ on a "
                        "superattracting basin (∞ for a polynomial). Euclidean: log|f′|.",
     "parameter_strategy": "Per-critical: dashed rays mark where critical-point labels "
@@ -55,7 +58,7 @@ FIELD_NOTES = {
 # The two dock tabs (UI redesign): which groups each shows.
 RENDERING_GROUPS = {k: FIELD_GROUPS[k] for k in ("Rendering", "Parameter plane", "Lyapunov", "Navigation",
                                                   "Cache")}
-COLORING_GROUPS = {k: FIELD_GROUPS[k] for k in ("Coloring", "Green's function")}
+COLORING_GROUPS = {k: FIELD_GROUPS[k] for k in ("Coloring", "Green's function", "Lyapunov colours")}
 
 # Live apply waits for a pause in editing (typing "800" is three edits),
 # then applies once; the window renders immediately on apply.

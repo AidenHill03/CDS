@@ -171,6 +171,13 @@ Family family_from_py(const std::string& s) {
     return f;
 }
 
+LyapunovMetric parse_lyapunov_metric(const std::string& s) {
+    const std::string k = trim_lower(s);
+    if (k == "spherical") return LyapunovMetric::Spherical;
+    if (k == "euclidean") return LyapunovMetric::Euclidean;
+    throw py::value_error("metric must be 'spherical' or 'euclidean', not '" + s + "'");
+}
+
 }  // namespace
 
 PYBIND11_MODULE(cdx, m) {
@@ -1119,6 +1126,57 @@ PYBIND11_MODULE(cdx, m) {
              "and return value as render_parameter_targets. A composed map has no "
              "compiled form: every pixel is undecided (-2).")
 
+        .def("render_julia_lyapunov",
+             [](const Renderer& r, int burn_in, int n, const std::string& metric, bool exact,
+                std::shared_ptr<CancelToken> cancel) {
+                 LyapunovOptions o{burn_in, n, parse_lyapunov_metric(metric), exact};
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 LyapunovImages res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_julia_lyapunov(o, cp);
+                 }
+                 return py::make_tuple(image_to_numpy(std::move(res.chi)),
+                                       image_to_numpy(std::move(res.kind)),
+                                       image_to_numpy(std::move(res.period)));
+             },
+             py::arg("burn_in") = 100, py::arg("n") = 1000, py::arg("metric") = "spherical",
+             py::arg("exact") = true, py::arg("cancel") = nullptr,
+             "Lyapunov exponent per pixel, dynamical plane: (chi, kind, period). chi is "
+             "exact (1/p) log|lambda| where an attracting cycle resolves (kind 1), else "
+             "the finite-time mean of log f# (kind 0); -inf superattracting (kind 2), "
+             "NaN undefined (kind 3). Row 0 at the bottom.")
+        .def("render_parameter_lyapunov",
+             [](const Renderer& r, int burn_in, int n, const std::string& metric,
+                const std::string& strategy, int critical_index, bool exact,
+                std::shared_ptr<CancelToken> cancel) {
+                 LyapunovOptions o{burn_in, n, parse_lyapunov_metric(metric), exact};
+                 const std::string k = trim_lower(strategy);
+                 LyapunovCombine c;
+                 if (k == "max") c = LyapunovCombine::Max;
+                 else if (k == "min") c = LyapunovCombine::Min;
+                 else if (k == "per_critical" || k == "percritical") c = LyapunovCombine::PerCritical;
+                 else throw py::value_error("strategy must be 'max', 'min' or 'per_critical', not '" +
+                                            strategy + "'");
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 LyapunovImages res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_parameter_lyapunov(o, c, critical_index, cp);
+                 }
+                 return py::make_tuple(image_to_numpy(std::move(res.chi)),
+                                       image_to_numpy(std::move(res.kind)),
+                                       image_to_numpy(std::move(res.period)),
+                                       image_to_numpy(std::move(res.critical)));
+             },
+             py::arg("burn_in") = 100, py::arg("n") = 1000, py::arg("metric") = "spherical",
+             py::arg("strategy") = "max", py::arg("critical_index") = 0, py::arg("exact") = true,
+             py::arg("cancel") = nullptr,
+             "Lyapunov exponent per pixel, parameter plane, over the free critical "
+             "orbits: (chi, kind, period, critical). strategy 'max' (default), 'min' or "
+             "'per_critical' (critical_index, clamped). critical: the label the value "
+             "came from, -1 where there is none.")
+
         .def("render_basin",
              [](const Renderer& r, const std::vector<Cycle>& cycles,
                 std::shared_ptr<CancelToken> cancel) {
@@ -1349,16 +1407,10 @@ PYBIND11_MODULE(cdx, m) {
         .def_property_readonly("last", [](const LyapunovOrbit& r) { return chart_to_plane(r.last); },
                                "z_N (complex(inf, 0) for infinity).");
 
-    const auto parse_metric = [](const std::string& s) {
-        const std::string k = trim_lower(s);
-        if (k == "spherical") return LyapunovMetric::Spherical;
-        if (k == "euclidean") return LyapunovMetric::Euclidean;
-        throw py::value_error("metric must be 'spherical' or 'euclidean', not '" + s + "'");
-    };
     m.def("lyapunov_orbit",
-          [parse_metric](const RationalMap& map, Cplx a, Cplx z0, int burn_in, int n,
-                         const std::string& metric) {
-              const LyapunovMetric mt = parse_metric(metric);
+          [](const RationalMap& map, Cplx a, Cplx z0, int burn_in, int n,
+             const std::string& metric) {
+              const LyapunovMetric mt = parse_lyapunov_metric(metric);
               const SphereFraction f = SphereFraction::from_map(map, a);
               py::gil_scoped_release release;
               return lyapunov_orbit(f, chart_point(z0), burn_in, n, mt);

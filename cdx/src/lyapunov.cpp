@@ -35,17 +35,21 @@ inline void horner2(const double* cr, const double* ci, int d, double xr, double
 
 }  // namespace
 
-SphereFraction SphereFraction::from_coefficients(const std::vector<Cplx>& N, const std::vector<Cplx>& D) {
-    SphereFraction f;
+void SphereFraction::assign(const std::vector<Cplx>& N, const std::vector<Cplx>& D) {
     const std::size_t nn = trimmed_size(N), nd = trimmed_size(D);
     const std::size_t len = std::max<std::size_t>(std::max(nn, nd), 1);
-    f.d = static_cast<int>(len) - 1;
-    f.nr.assign(len, 0.0); f.ni.assign(len, 0.0);
-    f.dr.assign(len, 0.0); f.di.assign(len, 0.0);
-    for (std::size_t k = 0; k < nn; ++k) { f.nr[k] = N[k].real(); f.ni[k] = N[k].imag(); }
-    for (std::size_t k = 0; k < nd; ++k) { f.dr[k] = D[k].real(); f.di[k] = D[k].imag(); }
-    f.rnr.assign(f.nr.rbegin(), f.nr.rend()); f.rni.assign(f.ni.rbegin(), f.ni.rend());
-    f.rdr.assign(f.dr.rbegin(), f.dr.rend()); f.rdi.assign(f.di.rbegin(), f.di.rend());
+    d = static_cast<int>(len) - 1;
+    nr.assign(len, 0.0); ni.assign(len, 0.0);
+    dr.assign(len, 0.0); di.assign(len, 0.0);
+    for (std::size_t k = 0; k < nn; ++k) { nr[k] = N[k].real(); ni[k] = N[k].imag(); }
+    for (std::size_t k = 0; k < nd; ++k) { dr[k] = D[k].real(); di[k] = D[k].imag(); }
+    rnr.assign(nr.rbegin(), nr.rend()); rni.assign(ni.rbegin(), ni.rend());
+    rdr.assign(dr.rbegin(), dr.rend()); rdi.assign(di.rbegin(), di.rend());
+}
+
+SphereFraction SphereFraction::from_coefficients(const std::vector<Cplx>& N, const std::vector<Cplx>& D) {
+    SphereFraction f;
+    f.assign(N, D);
     return f;
 }
 
@@ -159,6 +163,51 @@ LyapunovOrbit lyapunov_orbit(const SphereFraction& f, ChartPoint p, int burn_in,
     out.terms = terms;
     out.value = terms > 0 ? sum / terms : kNaN;
     return out;
+}
+
+PixelLyapunov pixel_lyapunov(const CompiledMap& compiled, const InfinityStatus& inf,
+                             const SphereFraction& f, Cplx z0, const CriticalOrbitOptions& orbit_opts,
+                             const LyapunovOptions& opts) {
+    PixelLyapunov px;
+    if (z0.real() != z0.real() || z0.imag() != z0.imag()) {
+        px.value = kNaN;
+        return px;
+    }
+    if (opts.exact_cycles) {
+        const CriticalOrbitOutcome o = track_critical_orbit(compiled, inf, z0, orbit_opts);
+        const bool usable = o.resolved() && o.period > 0 &&
+            !(o.kind == CriticalOrbitOutcome::Kind::Infinity && opts.metric == LyapunovMetric::Euclidean);
+        if (usable) {
+            const double lam = std::abs(o.multiplier);
+            px.period = o.period;
+            // A refined multiplier this small is rounding in the Newton-
+            // refined cycle point (z^2's fixed point 0 comes back as ~1e-14,
+            // lambda ~1e-28), not a measurement: superattracting.
+            if (lam <= kSuperattractingMultiplier) {
+                px.value = -kInf;
+                px.kind = LyapunovKind::Superattracting;
+            } else if (lam < 1.0) {
+                px.value = std::log(lam) / o.period;
+                px.kind = LyapunovKind::Exact;
+            } else {
+                px.period = 0;   // not attracting after all: fall through to the orbit
+            }
+            if (px.period > 0) return px;
+        }
+    }
+    const LyapunovOrbit r = lyapunov_orbit(f, chart_point(z0), opts.burn_in, opts.n, opts.metric);
+    if (r.nan || r.value != r.value) {
+        px.value = kNaN;
+        px.kind = LyapunovKind::Undefined;
+    } else if (r.superattracting) {
+        px.value = -kInf;
+        px.kind = LyapunovKind::Superattracting;
+    } else {
+        px.value = r.value;
+        px.kind = LyapunovKind::Finite;
+        px.escaped = r.escaped;
+    }
+    return px;
 }
 
 }  // namespace cdx

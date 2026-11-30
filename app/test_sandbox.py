@@ -3198,11 +3198,15 @@ def main() -> None:
     check(left.title_label.text() == "PARAMETER PLANE" and left.title_label.property("plane") == "parameter"
           and right.title_label.text() == "DYNAMICAL PLANE" and right.title_label.property("plane") == "dynamical",
           "pane headers name their plane in caps, with the plane's accent property")
-    check(left.mode_control.items() == sandbox_module.PARAMETER_MODE_ORDER
-          and right.mode_control.items() == sandbox_module.DYNAMICAL_MODE_ORDER,
+    check(left.mode_control.items() + left.mode_control.overflow_items()
+          == sandbox_module.PARAMETER_MODE_ORDER
+          and right.mode_control.items() + right.mode_control.overflow_items()
+          == sandbox_module.DYNAMICAL_MODE_ORDER,
           "Coupled: the left pane offers only parameter-plane modes, the right only dynamical")
-    check(left.mode_control.labels() == ["Escape", "Green's", "Cycles", "Period", "Targets"]
-          and right.mode_control.labels() == ["Escape", "Basins", "Green's", "Targets"]
+    check(left.mode_control.labels() == ["Escape", "Green's", "Cycles", "Period"]
+          and right.mode_control.labels() == ["Escape", "Basins", "Green's"]
+          and left.mode_control.overflow_items() == sandbox_module.PARAMETER_MODE_MORE
+          and right.mode_control.overflow_items() == sandbox_module.DYNAMICAL_MODE_MORE
           and not any(m in left.mode_control.labels() + right.mode_control.labels()
                       for m in sandbox_module.RENDER_MODES),
           "segments show friendly labels, never the RENDER_MODES ids")
@@ -3215,8 +3219,14 @@ def main() -> None:
             frame.mode_control.button(mode).click()
             if pane.render_mode == mode:
                 reached.add(mode)
+        for mode in frame.mode_control.overflow_items():
+            more = frame.mode_control.more_buttons()[0]
+            action = next(a for a in more.menu().actions() if a.data() == mode)
+            action.trigger()
+            if pane.render_mode == mode and more.text() == f"{sandbox_module.MODE_LABELS[mode][0]} ▾":
+                reached.add(mode)
     check(reached == set(sandbox_module.RENDER_MODES),
-          "Coupled: every RENDER_MODES id is reachable by clicking a segment")
+          "Coupled: every RENDER_MODES id is reachable by a segment or the More ▾ menu")
     window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
     check(all(b.sizeHint().width() >= b.fontMetrics().horizontalAdvance(b.text())
@@ -3226,11 +3236,14 @@ def main() -> None:
     window._set_focused_pane(window.pane)
     window.coupled_view_action.setChecked(False)
     check(window.top_bar.view_switch.current() is False, "View > Coupled View off = top bar on Single")
-    check(left.mode_control.items() == sandbox_module.PARAMETER_MODE_ORDER + sandbox_module.DYNAMICAL_MODE_ORDER,
-          "Single: one pane offers every mode, parameter modes then dynamical")
+    check(left.mode_control.items() + left.mode_control.overflow_items()
+          == sandbox_module.PARAMETER_MODE_PRIMARY + sandbox_module.DYNAMICAL_MODE_PRIMARY
+          + sandbox_module.PARAMETER_MODE_MORE + sandbox_module.DYNAMICAL_MODE_MORE
+          and len(left.mode_control.more_buttons()) == 2,
+          "Single: one pane offers every mode, each plane's newest behind its own More ▾")
     reached = set()
-    for mode in left.mode_control.items():
-        left.mode_control.button(mode).click()
+    for mode in left.mode_control.items() + left.mode_control.overflow_items():
+        left.mode_control.trigger(mode)
         if window.pane.render_mode == mode:
             reached.add(mode)
         check(left.title_label.text() == ("PARAMETER PLANE" if mode in sandbox_module.PARAMETER_PLANE_MODES

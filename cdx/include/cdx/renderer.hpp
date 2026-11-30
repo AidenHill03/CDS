@@ -24,6 +24,7 @@
 
 #include "cdx/composed.hpp"
 #include "cdx/expr.hpp"
+#include "cdx/lyapunov.hpp"
 #include "cdx/rational.hpp"
 
 #include <atomic>
@@ -405,6 +406,20 @@ struct TargetsResult {
     Image     labels, smooth, period;
     long long conflicts = 0;
 };
+
+// Lyapunov render result (render_julia_lyapunov / render_parameter_lyapunov).
+// chi: the exponent (-inf where superattracting, NaN where undefined).
+// kind: LyapunovKind as a double (0 finite-time, 1 exact from a resolved
+// attracting cycle, 2 superattracting, 3 undefined). period: the resolved
+// cycle's period where kind is 1 or 2 via a cycle, else 0. critical:
+// parameter plane only -- which free critical point's label (critical_
+// point_labels) the pixel's value came from; -1 when there is none.
+struct LyapunovImages {
+    Image chi, kind, period, critical;
+};
+
+// How the parameter plane combines the free critical orbits' chi.
+enum class LyapunovCombine { Max, Min, PerCritical };
 
 // Labels for TargetsResult::labels.
 constexpr int kTargetOther     = -1;
@@ -888,6 +903,23 @@ public:
     // undecided.
     TargetsResult render_julia_targets(const std::vector<Target>& targets, double tol = 1e-8,
                                        const std::atomic<bool>* cancel = nullptr) const;
+
+    // Lyapunov exponent chi per pixel (cdx/lyapunov.hpp, pixel_lyapunov):
+    // exact (1/p) log|lambda| where the orbit tracker resolves an attracting
+    // cycle, else the finite-time mean of log f# (or log|f'|) over steps
+    // opts.burn_in .. opts.n-1. Dynamical plane: the pixel's own orbit, at the
+    // bound parameter. Parameter plane: each free critical orbit at the
+    // pixel's a (critical_point_labels -- the same labelling as every other
+    // parameter mode), combined by `combine`: Max (the default) or Min over
+    // them, or the one `critical_index` selects (clamped). NaN orbits lose to
+    // any number under Max and Min. A map with no free critical point, or a
+    // composed map (no compiled form), gives NaN / undefined everywhere.
+    LyapunovImages render_julia_lyapunov(const LyapunovOptions& opts,
+                                         const std::atomic<bool>* cancel = nullptr) const;
+    LyapunovImages render_parameter_lyapunov(const LyapunovOptions& opts,
+                                             LyapunovCombine combine = LyapunovCombine::Max,
+                                             int critical_index = 0,
+                                             const std::atomic<bool>* cancel = nullptr) const;
 
     // Deepest zoom the double-precision grid can still resolve: below this
     // half-width, neighbouring pixels round to the same double and the image

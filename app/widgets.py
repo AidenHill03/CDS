@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterable
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QDockWidget, QFrame, QHBoxLayout, QLabel, QLayout,
-                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
+                               QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
                                QTabBar,
                                QToolButton, QVBoxLayout, QWidget)
 
@@ -107,7 +107,13 @@ class SegmentedControl(QFrame):
     """`selected(data)` fires on a user click only; set_current() is silent.
 
     `groups` lets one control hold several runs of segments separated by a
-    thin divider (Single view's "Parameter ▸ … | Dynamical ▸ …")."""
+    thin divider (Single view's "Parameter ▸ … | Dynamical ▸ …").
+
+    `overflow` (parallel to `groups`) puts further segments behind a "More ▾"
+    button at the end of their group, as menu entries. While one of them is
+    current, that button is checked and reads "<its label> ▾". items() and
+    labels() are the visible segments; overflow_items() the menu's;
+    trigger(data) selects any of them as a click would."""
 
     selected = Signal(object)
 
@@ -123,13 +129,19 @@ class SegmentedControl(QFrame):
         self._group.setExclusive(True)
         self._group.buttonClicked.connect(self._on_clicked)
         self._buttons: dict[Any, QToolButton] = {}
+        self._overflow: dict[Any, tuple[QToolButton, Segment]] = {}   # data -> (More button, segment)
+        self._more_buttons: list[QToolButton] = []
         self._last_selected: Any = None
         self.set_segments([list(segments)])
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
-    def set_segments(self, groups: list[list[Segment]], titles: list[str] | None = None) -> None:
+    MORE_TEXT = "More ▾"
+
+    def set_segments(self, groups: list[list[Segment]], titles: list[str] | None = None,
+                     overflow: list[list[Segment]] | None = None) -> None:
         """`titles`: an optional small caption before each group (Single
-        view's "Parameter ▸" / "Dynamical ▸")."""
+        view's "Parameter ▸" / "Dynamical ▸"); `overflow`: see the class
+        docstring."""
         current = self.current()
         while self._layout.count():
             item = self._layout.takeAt(0)
@@ -139,6 +151,8 @@ class SegmentedControl(QFrame):
         for button in list(self._group.buttons()):
             self._group.removeButton(button)
         self._buttons.clear()
+        self._overflow.clear()
+        self._more_buttons.clear()
         for gi, segments in enumerate(groups):
             if gi > 0 and segments:
                 divider = QFrame(self)
@@ -163,11 +177,73 @@ class SegmentedControl(QFrame):
                 self._group.addButton(button)
                 self._layout.addWidget(button)
                 self._buttons[seg.data] = button
+            extra = overflow[gi] if overflow and gi < len(overflow) else []
+            if extra:
+                self._add_more_button(extra)
         if current in self._buttons:
             self._buttons[current].setChecked(True)
+        elif current in self._overflow:
+            self.set_current(current)
+
+    def _add_more_button(self, segments: list[Segment]) -> None:
+        more = QToolButton(self)
+        more.setProperty("role", "segment")
+        more.setText(self.MORE_TEXT)
+        more.setToolTip("More modes: " + ", ".join(s.label for s in segments))
+        more.setAccessibleName("More modes")
+        more.setCheckable(True)
+        more.setAutoRaise(False)
+        more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        more.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(more)
+        for seg in segments:
+            action = menu.addAction(seg.label)
+            action.setToolTip(seg.tooltip or seg.label)
+            action.setCheckable(True)
+            action.setData(seg.data)
+            action.triggered.connect(lambda _checked=False, d=seg.data: self.trigger(d))
+            self._overflow[seg.data] = (more, seg)
+        menu.setToolTipsVisible(True)
+        more.setMenu(menu)
+        # In the exclusive group, so a click on an ordinary segment unchecks it.
+        self._group.addButton(more)
+        self._layout.addWidget(more)
+        self._more_buttons.append(more)
+
+    def _sync_more(self, data: Any) -> None:
+        """Every More button reads "More ▾" except the one holding `data`,
+        which reads "<label> ▾" and is checked; menu ticks follow."""
+        for more in self._more_buttons:
+            more.setText(self.MORE_TEXT)
+            more.setProperty("segmentData", None)
+            for action in more.menu().actions():
+                action.setChecked(action.data() == data)
+        if data in self._overflow:
+            more, seg = self._overflow[data]
+            more.setText(f"{seg.label} ▾")
+            more.setProperty("segmentData", data)
+            more.setChecked(True)
+
+    def trigger(self, data: Any) -> None:
+        """Selects `data` (a visible segment or an overflow entry) exactly as
+        a user's click would: emits `selected` unless it is already current."""
+        if data in self._buttons:
+            self._buttons[data].click()
+            return
+        if data not in self._overflow:
+            return
+        self._sync_more(data)
+        if data == self._last_selected:
+            return
+        self._last_selected = data
+        self.selected.emit(data)
 
     def _on_clicked(self, button: QToolButton) -> None:
+        if button in self._more_buttons:
+            return   # the menu does the selecting (trigger)
         data = button.property("segmentData")
+        self._sync_more(data)
         if data == self._last_selected:
             return   # re-clicking the selected segment changes nothing
         self._last_selected = data
@@ -176,6 +252,7 @@ class SegmentedControl(QFrame):
     def set_current(self, data: Any) -> None:
         button = self._buttons.get(data)
         self._last_selected = data
+        self._sync_more(data)
         if button is not None and not button.isChecked():
             button.setChecked(True)
 
@@ -191,6 +268,12 @@ class SegmentedControl(QFrame):
 
     def labels(self) -> list[str]:
         return [b.text() for b in self._buttons.values()]
+
+    def overflow_items(self) -> list[Any]:
+        return list(self._overflow)
+
+    def more_buttons(self) -> list[QToolButton]:
+        return list(self._more_buttons)
 
 
 # ---- tabbed, collapsible dock -------------------------------------------------------------

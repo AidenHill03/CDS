@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 import cdx
 
-from app.lyapunov import Chi, orbit_chi
+from app.lyapunov import Chi, LyapunovConfig, point_chi
 
 
 def _is_finite(z: complex) -> bool:
@@ -131,19 +131,19 @@ class OrbitTracker:
             self._facts = cdx.dynamical_facts(rational_map, param)
         return self._facts
 
-    def chi(self, rational_map: cdx.RationalMap, param: complex, burn_in: int, n: int,
-            metric: str, tol: float) -> Chi | None:
+    def chi(self, rational_map: cdx.RationalMap, param: complex, cfg: LyapunovConfig,
+            render_settings: cdx.RenderSettings) -> Chi | None:
         """The Lyapunov exponent of the seeded z0's orbit (its own N steps,
-        independent of how far Step/Run has gone), exact when that orbit
-        ends on a discovered attracting cycle. Cached per (map, a, z0,
-        B, N, metric, tol); None when nothing is seeded."""
+        independent of how far Step/Run has gone) -- app.lyapunov.point_chi,
+        the dynamical Lyapunov mode's own value at z0. Cached per (map, a,
+        z0, cfg, max_iter, tol); None when nothing is seeded."""
         if self.state is None:
             return None
-        key = (rational_map.serialize(), param, self.state.z0, burn_in, n, metric, tol)
+        key = (rational_map.serialize(), param, self.state.z0, cfg,
+               render_settings.max_iter, render_settings.tol, render_settings.escape_radius)
         if key != self._chi_key:
-            facts = self._facts_for(rational_map, param)
-            self._chi = orbit_chi(rational_map, param, self.state.z0, burn_in, n, metric,
-                                  facts.attracting_cycles, tol)
+            self._chi = point_chi(rational_map, param, self.state.z0, "dynamical",
+                                  render_settings, cfg)[0]
             self._chi_key = key
         return self._chi
 

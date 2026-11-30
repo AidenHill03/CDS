@@ -28,7 +28,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout,
                                QWidget)
 
-from app.lyapunov import chi_tooltip
+from app.lyapunov import LyapunovConfig, chi_tooltip
 from app.widgets import FlowLayout
 
 _SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
@@ -227,7 +227,6 @@ class OrbitPanel(QFrame):
                                           self.session.render_settings.max_iter,
                                           self.session.render_settings.tol)
         st, rs = self.session.settings, self.session.render_settings
-        chi = tracker.chi(self.session.map, self.session.param, st.lyapunov_burn_in,
-                          st.lyapunov_n, st.lyapunov_metric, rs.tol)
+        chi = tracker.chi(self.session.map, self.session.param, LyapunovConfig.from_settings(st), rs)
         self._readout_label.setText(orbit_readout(tracker.state, classification, chi))
         self._readout_label.setToolTip(f"{classification.text}\n\n{chi_tooltip(st.lyapunov_metric)}")

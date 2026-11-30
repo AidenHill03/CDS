@@ -116,6 +116,12 @@ DEFAULT_LYAPUNOV_BURN_IN = 100
 DEFAULT_LYAPUNOV_N = 1000
 LYAPUNOV_METRIC_CHOICES = ("spherical", "euclidean")
 DEFAULT_LYAPUNOV_METRIC = "spherical"
+LYAPUNOV_STRATEGY_CHOICES = ("max", "min", "per_critical")
+DEFAULT_LYAPUNOV_STRATEGY = "max"
+DEFAULT_LYAPUNOV_CLAMP = 2.0
+# Mirrors app.lyapunov.COLORMAP_NAMES (kept literal here: settings imports nothing from app).
+LYAPUNOV_COLORMAP_CHOICES = ("dusk", "orchid")
+DEFAULT_LYAPUNOV_COLORMAP = "dusk"
 
 # Stage 4: arrow-key parameter-marker nudging (app.sandbox.ImageView.
 # keyPressEvent). Step is in SCREEN pixels, converted to a complex delta
@@ -226,6 +232,16 @@ FIELD_SPECS: dict[str, FieldSpec] = {
                             "Lyapunov steps N (averages steps B to N − 1)"),
     "lyapunov_metric": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_METRIC,
                                  "Lyapunov metric", choices=LYAPUNOV_METRIC_CHOICES),
+    # The parameter plane's combination of the free critical orbits' chi --
+    # Slowest/Fastest (parameter_strategy) mean nothing for chi. per_critical
+    # follows parameter_critical_index.
+    "lyapunov_strategy": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_STRATEGY,
+                                   "Lyapunov parameter plane: critical orbits",
+                                   choices=LYAPUNOV_STRATEGY_CHOICES),
+    "lyapunov_clamp": FieldSpec(float, 0.0, 1000.0, DEFAULT_LYAPUNOV_CLAMP,
+                                "Lyapunov colour range ±L", exclusive_minimum=True),
+    "lyapunov_colormap": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_COLORMAP, "Lyapunov colour map",
+                                   choices=LYAPUNOV_COLORMAP_CHOICES),
     "parameter_critical_index": FieldSpec(int, 0, 63, 0,
                                           "Parameter plane tracked critical point index "
                                           "(per_critical strategy only)"),
@@ -266,6 +282,9 @@ class Settings:
     lyapunov_burn_in: int = DEFAULT_LYAPUNOV_BURN_IN
     lyapunov_n: int = DEFAULT_LYAPUNOV_N
     lyapunov_metric: str = DEFAULT_LYAPUNOV_METRIC
+    lyapunov_strategy: str = DEFAULT_LYAPUNOV_STRATEGY
+    lyapunov_clamp: float = DEFAULT_LYAPUNOV_CLAMP
+    lyapunov_colormap: str = DEFAULT_LYAPUNOV_COLORMAP
 
     def sanitized(self) -> Settings:
         """A copy with every field individually validated, out-of-range or

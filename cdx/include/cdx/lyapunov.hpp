@@ -35,6 +35,7 @@
 // std::complex -- so they translate to a shader directly.
 #pragma once
 
+#include "cdx/critical_orbits.hpp"
 #include "cdx/rational.hpp"
 
 #include <vector>
@@ -54,6 +55,9 @@ struct SphereFraction {
 
     static SphereFraction from_map(const RationalMap& map, Cplx a);
     static SphereFraction from_coefficients(const std::vector<Cplx>& N, const std::vector<Cplx>& D);
+    // Refills this one in place (no reallocation once the capacity is there):
+    // what a parameter-plane render does per pixel.
+    void assign(const std::vector<Cplx>& N, const std::vector<Cplx>& D);
 };
 
 // A point on the sphere in chart form: z = x when !recip, z = 1/x when recip
@@ -85,5 +89,43 @@ LyapunovOrbit lyapunov_orbit(const SphereFraction& f, ChartPoint p0, int burn_in
                              LyapunovMetric metric);
 
 constexpr double kLyapunovLogClamp = -690.7755278982137;   // log(1e-300)
+// |lambda| at or below this counts as 0 (superattracting): see pixel_lyapunov.
+constexpr double kSuperattractingMultiplier = 1e-12;
+
+// --- one pixel: exact on a resolved attracting cycle, else finite-time ------
+//
+// The pixel's value as every Lyapunov surface reports it (the render modes
+// and the app's readouts, which render a one-pixel viewport -- so a hover
+// readout always matches the image):
+//   1. With exact_cycles, the orbit tracker (critical_orbits.hpp: Brent
+//      detection, Newton refinement, multiplier test) runs first. If it
+//      resolves an attracting cycle of period p with multiplier lambda,
+//      chi = (1/p) log|lambda| exactly -- -inf (superattracting) when
+//      |lambda| <= kSuperattractingMultiplier (1e-12: below that the refined
+//      multiplier is rounding noise around 0). The multiplier is a conjugacy invariant, so this holds
+//      in both metrics, except for the cycle at infinity under the
+//      Euclidean metric (log|f'| is chart-dependent there): step 2 instead.
+//   2. Otherwise lyapunov_orbit's finite-time value.
+// Resolving first is also the cheap order: the tracker stops as soon as the
+// cycle is found, and a resolved pixel never runs the N-step chi orbit.
+enum class LyapunovKind { Finite = 0, Exact = 1, Superattracting = 2, Undefined = 3 };
+
+struct PixelLyapunov {
+    double       value = 0.0;   // -inf for Superattracting, NaN for Undefined
+    LyapunovKind kind = LyapunovKind::Undefined;
+    int          period = 0;    // the cycle's period when Exact (or a superattracting cycle's)
+    bool         escaped = false;   // Finite, Euclidean: the orbit reached infinity or a pole
+};
+
+struct LyapunovOptions {
+    int            burn_in = 100;
+    int            n = 1000;
+    LyapunovMetric metric = LyapunovMetric::Spherical;
+    bool           exact_cycles = true;
+};
+
+PixelLyapunov pixel_lyapunov(const CompiledMap& compiled, const InfinityStatus& inf,
+                             const SphereFraction& f, Cplx z0, const CriticalOrbitOptions& orbit_opts,
+                             const LyapunovOptions& opts);
 
 }  // namespace cdx

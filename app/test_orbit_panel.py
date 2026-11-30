@@ -109,8 +109,9 @@ def main() -> None:
     check(text.startswith("n = 200 · z₂₀₀ = ") and "→ attracting 2-cycle, |λ| = " in text,
           f"basilica: 'n = 200 · z₂₀₀ = … · → attracting 2-cycle, |λ| = …' ({text!r})")
     st = session.settings
-    chi = view.orbit_tracker.chi(session.map, session.param, st.lyapunov_burn_in, st.lyapunov_n,
-                                 st.lyapunov_metric, session.render_settings.tol)
+    from app.lyapunov import LyapunovConfig
+    chi = view.orbit_tracker.chi(session.map, session.param, LyapunovConfig.from_settings(st),
+                                 session.render_settings)
     check(text == orbit_readout(view.orbit_tracker.state, view.orbit_tracker.classify(
               session.map, session.param, session.render_settings.max_iter,
               session.render_settings.tol), chi),

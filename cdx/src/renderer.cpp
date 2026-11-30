@@ -2510,4 +2510,114 @@ TargetsResult Renderer::render_julia_targets(const std::vector<Target>& targets,
     return out;
 }
 
+// =============================================================================
+// Lyapunov exponents -- see render_julia_lyapunov in renderer.hpp.
+// =============================================================================
+namespace {
+
+LyapunovImages empty_lyapunov(int res) {
+    LyapunovImages out;
+    out.chi = Image(res, res);
+    out.kind = Image(res, res);
+    out.period = Image(res, res);
+    out.critical = Image(res, res);
+    std::fill(out.chi.data.begin(), out.chi.data.end(), std::numeric_limits<double>::quiet_NaN());
+    std::fill(out.kind.data.begin(), out.kind.data.end(), static_cast<double>(LyapunovKind::Undefined));
+    std::fill(out.critical.data.begin(), out.critical.data.end(), -1.0);
+    return out;
+}
+
+void put_lyapunov(LyapunovImages& out, int col, int row, const PixelLyapunov& px, int critical) {
+    out.chi.at(col, row) = px.value;
+    out.kind.at(col, row) = static_cast<double>(px.kind);
+    out.period.at(col, row) = static_cast<double>(px.period);
+    out.critical.at(col, row) = static_cast<double>(critical);
+}
+
+// Max/Min order: NaN below everything.
+double lyap_key(double v) { return v != v ? -std::numeric_limits<double>::infinity() : v; }
+
+}  // namespace
+
+LyapunovImages Renderer::render_julia_lyapunov(const LyapunovOptions& opts,
+                                               const std::atomic<bool>* cancel) const {
+    const int res = view_.resolution;
+    LyapunovImages out = empty_lyapunov(res);
+    std::optional<RationalMap> synthesized;
+    const RationalMap* rmap = orbit_map(map_, synthesized);
+    if (!rmap || map_.family() == Family::Composed) return out;
+
+    const Cplx a = map_.param();
+    const RationalMap* custom = map_.custom_map();
+    const std::optional<Family> recognized = custom ? recognize_family(*custom) : std::nullopt;
+    const int degree = targets_degree(map_, rmap, recognized);
+    const CompiledMap compiled = rmap->compile(a);
+    const InfinityStatus inf = infinity_status(compiled);
+    const SphereFraction f = SphereFraction::from_map(*rmap, a);
+    std::vector<Cplx> scratch;
+    const CriticalOrbitOptions orbit_opts =
+        target_orbit_options(map_, recognized, PolyCoeffsInA{}, a, settings_, degree, scratch);
+
+    parallel_columns([&](int col) {
+        for (int row = 0; row < res; ++row)
+            put_lyapunov(out, col, row,
+                         pixel_lyapunov(compiled, inf, f, view_.coord(col, row), orbit_opts, opts), -1);
+    }, cancel);
+    return out;
+}
+
+LyapunovImages Renderer::render_parameter_lyapunov(const LyapunovOptions& opts, LyapunovCombine combine,
+                                                   int critical_index,
+                                                   const std::atomic<bool>* cancel) const {
+    const int res = view_.resolution;
+    LyapunovImages out = empty_lyapunov(res);
+    if (map_.family() == Family::Composed) return out;   // no free parameter
+    std::optional<RationalMap> synthesized;
+    const RationalMap* rmap = orbit_map(map_, synthesized);
+    if (!rmap) return out;
+    const RationalMap* custom = map_.custom_map();
+    const std::optional<Family> recognized = custom ? recognize_family(*custom) : std::nullopt;
+    const PolyCoeffsInA fit = (custom && !recognized && map_.escape_certified())
+                                  ? custom->compile_polynomial_coefficients_in_a()
+                                  : PolyCoeffsInA{};
+    const int degree = targets_degree(map_, rmap, recognized);
+    const CriticalLabelBase base = rmap->critical_label_base();
+
+    parallel_columns([&](int col) {
+        CompiledMap compiled;
+        SphereFraction f;
+        std::vector<Cplx> N, D, scratch;
+        for (int row = 0; row < res; ++row) {
+            const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
+            rmap->compile_into(p, compiled);
+            const InfinityStatus inf = infinity_status(compiled);
+            rmap->fraction(p, N, D);
+            f.assign(N, D);
+            const CriticalOrbitOptions orbit_opts =
+                target_orbit_options(map_, recognized, fit, p, settings_, degree, scratch);
+            const std::vector<Cplx> crit = rmap->critical_point_labels(p, base);
+            if (crit.empty()) continue;   // no free critical point: undefined
+            if (combine == LyapunovCombine::PerCritical) {
+                const int k = std::clamp(critical_index, 0, static_cast<int>(crit.size()) - 1);
+                put_lyapunov(out, col, row,
+                             pixel_lyapunov(compiled, inf, f, crit[static_cast<std::size_t>(k)],
+                                            orbit_opts, opts), k);
+                continue;
+            }
+            PixelLyapunov best;
+            int best_k = -1;
+            for (std::size_t k = 0; k < crit.size(); ++k) {
+                const PixelLyapunov px = pixel_lyapunov(compiled, inf, f, crit[k], orbit_opts, opts);
+                const bool better = best_k < 0 ||
+                    (combine == LyapunovCombine::Max ? lyap_key(px.value) > lyap_key(best.value)
+                                                     : (best.value != best.value ||
+                                                        (px.value == px.value && px.value < best.value)));
+                if (better) { best = px; best_k = static_cast<int>(k); }
+            }
+            put_lyapunov(out, col, row, best, best_k);
+        }
+    }, cancel);
+    return out;
+}
+
 }  // namespace cdx

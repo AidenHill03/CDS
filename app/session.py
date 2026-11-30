@@ -28,6 +28,7 @@ import cdx
 from app.detection import FoundStore, PreimageState
 from app.render_cache import RenderCache, make_key
 from app.settings import Settings
+from app.lyapunov import LyapunovConfig
 from app.targets import TargetsConfig, legacy_preset, make_payload
 from app.version import VERSION
 
@@ -37,10 +38,13 @@ from app.version import VERSION
 RENDER_COMPUTE_COUNT = 0
 
 RENDER_MODES = ("julia", "parameter", "basin", "greens", "parameter_greens", "parameter_basin",
-                "parameter_period", "targets", "parameter_targets")
+                "parameter_period", "targets", "parameter_targets", "lyapunov", "parameter_lyapunov")
 
 # The Targets ("fate") mode in each plane -- see app/targets.py.
 TARGETS_MODES = ("targets", "parameter_targets")
+
+# The Lyapunov exponent chi in each plane -- see app/lyapunov.py.
+LYAPUNOV_MODES = ("lyapunov", "parameter_lyapunov")
 
 # Which modes render the PARAMETER plane (pixel = a value of the map's
 # own free parameter `a`, orbit seeded at that parameter's critical
@@ -57,7 +61,7 @@ TARGETS_MODES = ("targets", "parameter_targets")
 # app/sandbox.py's own gates, all keyed off membership here rather than a
 # per-mode name list.
 PARAMETER_PLANE_MODES = frozenset({"parameter", "parameter_greens", "parameter_basin",
-                                   "parameter_period", "parameter_targets"})
+                                   "parameter_period", "parameter_targets", "parameter_lyapunov"})
 
 def default_library() -> cdx.FamilyLibrary:
     """The built-in families: cdx's own six (FamilyLibrary.with_defaults())
@@ -179,6 +183,10 @@ def _targets_or_default(targets: TargetsConfig | None) -> TargetsConfig:
     return targets if targets is not None else legacy_preset()
 
 
+def _lyapunov_or_default(lyapunov: LyapunovConfig | None) -> LyapunovConfig:
+    return lyapunov if lyapunov is not None else LyapunovConfig()
+
+
 def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Viewport,
                settings: cdx.RenderSettings, mode: str,
                cancel: cdx.CancelToken | None = None,
@@ -186,7 +194,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                potential: str = "pragmatic",
                strategy: str = "slowest",
                critical_index: int = 0,
-               targets: TargetsConfig | None = None):
+               targets: TargetsConfig | None = None,
+               lyapunov: LyapunovConfig | None = None):
     """Renders `rational_map` at `param` over `viewport`/`settings`, in the
     given mode. A free function rather than a Session method, and taking
     every value explicitly rather than reading them off a Session, so a
@@ -318,6 +327,14 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
         row's index, -1 another attracting cycle, -2 undecided. Only
         `targets`' COMPUTE half (seed, values, match rules, tolerance) is in
         the cache key; its colours are applied at paint time.
+      - "lyapunov"/"parameter_lyapunov" (app/lyapunov.py) return stacked
+        (chi, kind, period, critical): chi exact on resolved attracting
+        cycles (kind 1), finite-time elsewhere (kind 0), -inf
+        superattracting (kind 2), NaN undefined (kind 3); `critical` is the
+        free critical point's label each parameter pixel's value came from
+        (-1 on the dynamical plane). `lyapunov` (B, N, metric, strategy) is
+        the cache key's part; its colours (±L, colour map) are applied at
+        paint time, so changing them never renders.
     """
     if mode not in RENDER_MODES:
         raise ValueError(f"unknown render mode {mode!r}; must be one of {RENDER_MODES}")
@@ -331,7 +348,11 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                        critical_index if mode == "parameter_period" else
                        _targets_or_default(targets).compute_key(
                            "parameter" if mode == "parameter_targets" else "dynamical")
-                       if mode in TARGETS_MODES else None)
+                       if mode in TARGETS_MODES else
+                       (_lyapunov_or_default(lyapunov).key(),
+                        critical_index if _lyapunov_or_default(lyapunov).strategy == "per_critical"
+                        else None)
+                       if mode in LYAPUNOV_MODES else None)
         cached = cache.get(key)
         if cached is not None:
             return cached
@@ -436,6 +457,16 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
         labels, smooth, period, conflicts = renderer.render_julia_targets(
             cfg.engine_targets(), cfg.tolerance, cancel)
         array = make_payload(labels, smooth, period, conflicts)
+    elif mode == "parameter_lyapunov":
+        cfg = _lyapunov_or_default(lyapunov)
+        chi, kind, period, critical = renderer.render_parameter_lyapunov(
+            cfg.burn_in, cfg.n, cfg.metric, cfg.strategy, critical_index, cfg.exact, cancel)
+        array = np.stack([chi, kind, period, critical])
+    elif mode == "lyapunov":
+        cfg = _lyapunov_or_default(lyapunov)
+        chi, kind, period = renderer.render_julia_lyapunov(cfg.burn_in, cfg.n, cfg.metric,
+                                                           cfg.exact, cancel)
+        array = np.stack([chi, kind, period, np.full_like(chi, -1.0)])
     else:
         raise AssertionError(f"unreachable: mode={mode!r}")
 
@@ -524,7 +555,8 @@ class Session:
                           potential=self._settings.greens_potential,
                           strategy=self._settings.parameter_strategy,
                           critical_index=self._settings.parameter_critical_index,
-                          targets=self.targets)
+                          targets=self.targets,
+                          lyapunov=LyapunovConfig.from_settings(self._settings))
 
     # ---- equation editing (Stage 4 of the P/Q milestone) ------------------------
     # The equation panel's own "Apply"/"Add Pole"/"Add Zero" actions, each a
