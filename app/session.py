@@ -28,7 +28,7 @@ import numpy as np
 import cdx
 from app.detection import FoundStore, PreimageState
 from app.gpu.engine import GpuShaderError, GpuUnavailable
-from app.gpu.routing import GPU_MODES, Decision, escape_plan, render_on_gpu
+from app.gpu.routing import GPU_MODES, Decision, escape_plan, render_auto_fixup, render_on_gpu
 from app.gpu.routing import decide as routing_decide
 from app.render_cache import RenderCache, make_key
 from app.settings import Settings
@@ -205,7 +205,7 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                targets: TargetsConfig | None = None,
                lyapunov: LyapunovConfig | None = None,
                l_exponent: LExponentConfig | None = None,
-               engine: str = "cpu", gpu=None, report=None, progress=None):
+               engine: str = "cpu", gpu=None, report=None, progress=None, on_preview=None):
     """Renders `rational_map` at `param` over `viewport`/`settings`, in the
     given mode. A free function rather than a Session method, and taking
     every value explicitly rather than reading them off a Session, so a
@@ -359,8 +359,10 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
     # ENGINE (app/gpu/routing.py): `engine` is the Engine setting, `gpu` the
     # app's GpuEngine (None: CPU only), `report` an EngineReport filled in
     # with what actually ran (the status chip), `progress` a callable(done,
-    # total) the GPU calls between tiles. The engine that runs is part of the
-    # cache key: a GPU float32 image is close to, not identical with, cdx's.
+    # total) the GPU calls between tiles, `on_preview` a callable(array) that
+    # receives Auto's GPU float32 pass before its float64 fix-up (see
+    # routing.render_auto_fixup). The engine that runs is part of the cache
+    # key: a raw GPU image is close to, not identical with, cdx's.
     decision, plan = _decide_engine(engine, gpu, rational_map, param, viewport, settings, mode,
                                     strategy, critical_index)
     if report is not None:
@@ -402,8 +404,13 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
 
     if decision.engine != "cpu":
         try:
-            array, gpu_report = render_on_gpu(gpu, decision, plan, mode, viewport, settings,
-                                              strategy, cancel, progress)
+            if decision.engine == "gpu32fix":
+                array, gpu_report = render_auto_fixup(gpu, plan, rational_map, param, mode, viewport,
+                                                      settings, strategy, critical_index, cancel,
+                                                      progress, on_preview)
+            else:
+                array, gpu_report = render_on_gpu(gpu, decision, plan, mode, viewport, settings,
+                                                  strategy, cancel, progress)
         except (GpuUnavailable, GpuShaderError) as exc:
             # Falls through to the CPU below, keyed and reported as a CPU image.
             decision = Decision("cpu", f"GPU failed: {exc}" if isinstance(exc, GpuShaderError)
@@ -414,8 +421,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                 key = cache_key("cpu")
         else:
             if report is not None:
-                report.renderer, report.ms, report.tiles = (gpu_report.renderer, gpu_report.ms,
-                                                            gpu_report.tiles)
+                for f in ("renderer", "ms", "tiles", "fixup_fraction", "gpu_ms", "fixup_ms"):
+                    setattr(report, f, getattr(gpu_report, f))
             if array is not None and cache is not None and (cancel is None or not cancel.is_cancelled):
                 cache.put(key, array)
             return array

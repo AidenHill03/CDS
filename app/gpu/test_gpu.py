@@ -12,7 +12,11 @@ GPU (an OpenGL 3.3 core context; skipped with a message when none can be
 made, unless CDX_GPU_REQUIRE=1, which CI sets on Linux under Mesa llvmpipe
 together with CDX_GPU_ALLOW_SOFTWARE=1):
   * both precisions pass their self-test (float64 only if offered);
-  * PARITY against cdx, every ported mode (julia; parameter: unicritical,
+  * AUTO (GPU float32 + float64 fix-up) against cdx, every ported mode, at
+    a moderate zoom and just above the float32 threshold: 100 % label
+    agreement and smooth relative error < 1e-9 (raw float32 / float64
+    figures printed alongside as diagnostics, not asserted);
+  * (the older raw-engine criteria, kept as diagnostics:) PARITY against cdx, every ported mode (julia; parameter: unicritical,
     multicritical slowest / fastest / per-critical, non-monic, degree 6),
     at a moderate zoom and just above the float32 threshold:
       labels (the escaped mask) agree on >= 99.5 % of pixels and every
@@ -75,7 +79,6 @@ class FakeEngine:
     def __init__(self, available=True, fp64=False, beats=False, reason=""):
         self.info = GpuInfo(available, renderer="Fake GPU", fp64=fp64, reason=reason)
         self._self_test = {False: True, True: True}
-        self._fp64_beats_cpu = beats
 
     @property
     def available(self):
@@ -112,6 +115,9 @@ def test_routing() -> None:
           == "CPU (no usable GPU: llvmpipe) · 5 ms", "chip: 'CPU (no usable GPU: llvmpipe)'")
     check(EngineReport("gpu64", "X", cached=True).chip_text() == "GPU float64 · X · cached",
           "chip: a cache hit says so")
+    check(EngineReport("gpu32fix", "Intel UHD 617", 120, fixup_fraction=0.123).chip_text()
+          == "GPU float32 + f64 fix-up (12 %) · Intel UHD 617 · 120 ms",
+          "chip: 'GPU float32 + f64 fix-up (n %)'")
 
     near = cdx.Viewport(complex(-0.75, 0), 1.5, 512)
     deep = threshold_viewport(c, 512, 0.5)
@@ -128,17 +134,18 @@ def test_routing() -> None:
                {"ok": False, "reason": "critical points move with a"})
     check(d == Decision("cpu", "critical points move with a: not on the GPU yet"),
           "a plan the GPU cannot run: CPU, with the plan's reason")
-    check(decide("auto", FakeEngine(), "parameter", near, ok_plan) == Decision("gpu32"),
-          "auto, moderate zoom: GPU float32")
+    check(decide("auto", FakeEngine(), "parameter", near, ok_plan) == Decision("gpu32fix"),
+          "auto, moderate zoom: GPU float32 + f64 fix-up")
     check(decide("auto", FakeEngine(fp64=False), "parameter", deep, ok_plan)
           == Decision("cpu", "auto: past float32 precision"),
           "auto past float32, no float64: CPU float64")
     check(decide("auto", FakeEngine(fp64=True, beats=True), "parameter", deep, ok_plan)
-          == Decision("gpu64"), "auto past float32, float64 faster than the CPU: GPU float64")
-    check(decide("auto", FakeEngine(fp64=True, beats=False), "parameter", deep, ok_plan).engine
-          == "cpu", "auto past float32, float64 slower than the CPU: CPU")
-    check(decide("gpu64", FakeEngine(fp64=False), "parameter", near, ok_plan) == Decision("gpu32"),
+          == Decision("cpu", "auto: past float32 precision"),
+          "auto past float32, even with a fast GPU float64: CPU float64 (GPU float64 is not exact)")
+    check(decide("gpu64", FakeEngine(fp64=False), "parameter", near, ok_plan) == Decision("gpu32fix"),
           "GPU float64 chosen but unavailable: behaves as Auto")
+    check(decide("gpu32", FakeEngine(), "parameter", near, ok_plan) == Decision("gpu32"),
+          "GPU float32 chosen: raw float32, no fix-up")
     check(decide("gpu32", FakeEngine(), "parameter", deep, ok_plan) == Decision("gpu32"),
           "GPU float32 forced: kept even past the limit")
 
@@ -201,40 +208,42 @@ PARITY_CASES = [
 ]
 
 
+AUTO_SMOOTH_REL = 1e-9
+
+
+def auto_parity(engine, m, a, vp, st, mode, strategy="slowest", index=0):
+    """Auto through render_map (the app's path) against cdx: (label agreement,
+    max smooth relative error on co-labelled pixels, report)."""
+    from app.session import render_map
+    r = EngineReport()
+    out = render_map(m, a, vp, st, mode, strategy=strategy, critical_index=index, engine="auto",
+                     gpu=engine, report=r)
+    v, e = cpu_render(m, a, vp, st, mode, strategy, index)
+    same = out[1] == e
+    rel = np.abs(out[0] - v) / np.maximum(np.abs(v), 1.0)
+    return float(np.mean(same)), float(rel[same].max()) if same.any() else 0.0, r
+
+
 def test_parity(engine) -> None:
     kinds = ["gpu32"] + (["gpu64"] if routing.has_fp64(engine) else [])
     st = cdx.RenderSettings()
     st.max_iter = 500
     res = 192
+    print("  Auto (GPU float32 + f64 fix-up) -- asserted: 100 % labels, smooth < 1e-9:")
     for name, m, a, mode, strategy, (center, scale), tcenter in PARITY_CASES:
         index = 1 if strategy == "per_critical" else 0
-        for kind in kinds:
-            vp = cdx.Viewport(center, scale, res)
-            p, _ = gpu_parity(engine, m, a, vp, st, mode, kind, strategy, index)
-            if kind == "gpu64":
-                check(p.labels_pass and p.smooth_ok_all >= 0.999, f"{name} · {kind} · moderate: {p.row()}")
-            else:
-                pd, _ = gpu_parity(engine, m, a, vp, st, mode, kind, strategy, index,
-                                   FLOAT32_SMOOTH_DWELL)
-                check(p.labels_pass and pd.smooth_ok_interior >= 0.999,
-                      f"{name} · {kind} · moderate: labels {100 * p.label_agree:.3f} % "
-                      f"({p.disagreements_off_boundary} off-boundary) · smooth < 1e-3 "
-                      f"{100 * pd.smooth_ok_interior:.3f} % at dwell < {FLOAT32_SMOOTH_DWELL}, "
-                      f"off-boundary")
-                report(f"      all pixels (not asserted): {p.row()}")
-            tvp = threshold_viewport(tcenter, res, 1.25)
-            assert not past_float32_precision(tvp)
-            p, _ = gpu_parity(engine, m, a, tvp, st, mode, kind, strategy, index)
-            if kind == "gpu64":
-                check(p.labels_pass and p.smooth_ok_all >= 0.999,
-                      f"{name} · {kind} · just above the threshold: {p.row()}")
-            else:
-                check(p.labels_pass, f"{name} · {kind} · just above the threshold: labels "
-                                     f"{100 * p.label_agree:.3f} %, {p.disagreements_off_boundary} "
-                                     f"off-boundary")
-                report(f"      smooth there (not asserted): {100 * p.smooth_ok_all:.2f} % within 1e-3")
+        for where, vp in (("moderate", cdx.Viewport(center, scale, res)),
+                          ("just above the threshold", threshold_viewport(tcenter, res, 1.25))):
+            assert not past_float32_precision(vp)
+            agree, worst, r = auto_parity(engine, m, a, vp, st, mode, strategy, index)
+            check(r.engine == "gpu32fix" and agree == 1.0 and worst < AUTO_SMOOTH_REL,
+                  f"{name} · {where}: labels {100 * agree:.3f} %, max rel {worst:.1e}, "
+                  f"fix-up {100 * r.fixup_fraction:.1f} %")
+            for kind in kinds:   # the raw engines, as diagnostics
+                p, _ = gpu_parity(engine, m, a, vp, st, mode, kind, strategy, index)
+                report(f"      raw {kind} (not asserted): {p.row()}")
 
-    print("\n  Long-dwell views at the Mandelbrot boundary (REPORTED, not asserted):")
+    print("\n  Long-dwell views at the Mandelbrot boundary (raw engines REPORTED; Auto asserted):")
     for center, scale, it in ((SEAHORSE, 1e-1, 200), (SEAHORSE, 1e-3, 500), (SEAHORSE, None, 500),
                               (complex(-1.25066, 0.02012), 1e-3, 1000)):
         st2 = cdx.RenderSettings()
@@ -242,8 +251,11 @@ def test_parity(engine) -> None:
         vp = threshold_viewport(center, res, 1.25) if scale is None else cdx.Viewport(center, scale, res)
         for kind in kinds:
             p, _ = gpu_parity(engine, M, 0j, vp, st2, "parameter", kind)
-            report(f"{center:.6f} scale {vp.scale:.1e} max_iter {it} · {kind}: "
+            report(f"{center:.6f} scale {vp.scale:.1e} max_iter {it} · raw {kind}: "
                    f"{'meets' if p.labels_pass else 'MISSES'} the label criterion · {p.row()}")
+        agree, worst, r = auto_parity(engine, M, 0j, vp, st2, "parameter")
+        report(f"      Auto there: labels {100 * agree:.3f} %, max rel {worst:.1e}, "
+               f"fix-up {100 * r.fixup_fraction:.1f} %")
 
 
 def test_engine(engine) -> None:
@@ -308,7 +320,7 @@ def test_engine(engine) -> None:
         r = EngineReport()
         render_map(M, 0j, vp, st, "parameter", cache=cache, engine=setting, gpu=engine, report=r)
         reports.append(r)
-    check([r.engine for r in reports] == ["gpu32", "cpu", "gpu32", "cpu"]
+    check([r.engine for r in reports] == ["gpu32fix", "cpu", "gpu32fix", "cpu"]
           and [r.cached for r in reports] == [False, False, True, True],
           "Engine Auto -> CPU -> Auto -> CPU: each engine's image cached under its own key")
 
@@ -354,8 +366,8 @@ def test_window(app) -> None:
         time.sleep(0.02)
     texts = [window.engine_status(p) for p in window.panes]
     name = engine.info.short_renderer
-    check(settled() and all(t.startswith(f"GPU float32 · {name} · ") for t in texts),
-          f"both planes rendered on the GPU; chips {texts}")
+    check(settled() and all(t.startswith("GPU float32 + f64 fix-up (") and name in t for t in texts),
+          f"both planes rendered by Auto (GPU float32 + f64 fix-up); chips {texts}")
     check(window.render_status()[0] == window.engine_status(), "the idle status bar shows the chip")
     window.close()
     check(engine._thread is None and not engine.available, "closing the window stops the GPU thread")

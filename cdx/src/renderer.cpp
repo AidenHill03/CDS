@@ -811,6 +811,7 @@ Image Renderer::render_julia_polynomial(Image& escaped, const std::atomic<bool>*
 
     parallel_columns([&](int col) {
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: unselected pixels stay 0
             const Cplx c = view_.coord(col, row);
             double zr = c.real(), zi = c.imag();
             double out = 0.0;
@@ -968,6 +969,7 @@ Image Renderer::render_parameter_polynomial_unicritical(Image& escaped,
         std::vector<Cplx> scratch;
         CompiledMap compiled;   // refilled per pixel, buffers reused
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: unselected pixels stay 0
             const Cplx p = view_.coord(col, row);      // the PIXEL is the parameter
             Cplx c0;
             if (recognized) c0 = Map::critical_point(*recognized, p);
@@ -1091,6 +1093,7 @@ Image Renderer::render_parameter_polynomial_multicritical(
         std::vector<Cplx> scratch;
         CompiledMap compiled;   // refilled per pixel, buffers reused
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: unselected pixels stay 0
             const Cplx p = view_.coord(col, row);      // the PIXEL is the parameter
 
             std::vector<Cplx> crit;

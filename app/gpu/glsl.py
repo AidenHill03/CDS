@@ -54,11 +54,14 @@ def _header(fp64: bool) -> str:
 #define R double
 #define C dvec2
 #define HUGE 1e300lf
+#define LN2 0.6931471805599453lf
+#define FP64 1
 """
     return """#version 330 core
 #define R float
 #define C vec2
 #define HUGE 3.0e38
+#define LN2 0.6931471805599453
 """
 
 
@@ -92,6 +95,40 @@ float cabs_log(C z) {
     return flog(m) + 0.5 * log(1.0 + float(t * t));
 }
 bool finite_f(float v) { return abs(v) < 1e37; }
+bool finite_r(R v) { return abs(v) < R(1e37); }
+#ifdef FP64
+// Natural log in DOUBLE precision (GLSL has no double transcendentals):
+// exact power-of-two range reduction to [1/sqrt2, sqrt2], then
+// 2 atanh(s), s = (x-1)/(x+1), |s| <= 0.172, by its series to 1e-17.
+// The smooth count's last digits come from here, so it must be double.
+double rlog(double x) {
+    if (!(x > 0.0lf)) return -1e300lf;
+    double k = 0.0lf;
+    while (x > 1.8446744073709552e19lf) { x *= 5.421010862427522e-20lf; k += 64.0lf; }
+    while (x < 5.421010862427522e-20lf) { x *= 1.8446744073709552e19lf; k -= 64.0lf; }
+    while (x > 1.4142135623730951lf) { x *= 0.5lf; k += 1.0lf; }
+    while (x < 0.7071067811865476lf) { x *= 2.0lf; k -= 1.0lf; }
+    double s = (x - 1.0lf) / (x + 1.0lf);
+    double s2 = s * s, t = s, sum = s;
+    for (int i = 3; i <= 31; i += 2) { t *= s2; sum += t / double(i); }
+    return 2.0lf * sum + k * LN2;
+}
+#else
+float rlog(float x) { return flog(x); }
+#endif
+// log|z| without overflowing |z|^2, in R
+R cabs_rlog(C z) {
+    R m = max(abs(z.x), abs(z.y));
+    if (!(m > R(0))) return R(-1e30);
+    R t = min(abs(z.x), abs(z.y)) / m;
+    return rlog(m) + R(0.5) * rlog(R(1) + t * t);
+}
+// The output: (value, flag, value's low part, 1). A float64 value is split
+// hi + lo across two float32 channels so nothing is lost in the read-back.
+vec4 pack_out(R v, float flag) {
+    float hi = float(v);
+    return vec4(hi, flag, float(v - R(hi)), 1.0);
+}
 """
 
 
@@ -147,6 +184,7 @@ def _escape_core(nz: int, fp64: bool) -> str:
     tol = "1e-13" if fp64 else "1e-6"
     pad = "4e-16" if fp64 else "2.4e-7"
     dr, er = _uniform_real("uRUser", fp64)
+    dinv, einv = _uniform_real("uInvLogD", fp64)
     gdecl = "C " + ", ".join(f"gc{k}" for k in range(nz)) + ";"
     horner = [f"    C acc = gc{nz - 1};"] + [f"    acc = cmul(acc, z) + gc{k};" for k in range(nz - 2, -1, -1)]
     # trimmed degree: highest k with gc_k != 0
@@ -164,14 +202,15 @@ def _escape_core(nz: int, fp64: bool) -> str:
     return f"""
 uniform int   uMaxIter;
 uniform float uDeg;        // d, as cdx: inv_log_d and escape_log_mod
-uniform float uInvLogD;    // 1 / log d
+{dinv}
+R INVLOGD() {{ return {einv}; }}
 {dr}
 R RUSER() {{ return {er}; }}
 
 {gdecl}                  // f's coefficients at this pixel's parameter, ascending
 R gR2;                     // max(rho, r_user)^2
-float gOffset;             // log|a_d| / (d - 1)
-float gLogLead;            // log|a_d|
+R gOffset;                 // log|a_d| / (d - 1)
+R gLogLead;                // log|a_d|
 
 C fz(C z) {{
 {chr(10).join(horner)}
@@ -183,7 +222,7 @@ C fz(C z) {{
 // |a_d| r^d - sum_(k<d) |a_k| r^k - r, never below r_user.
 void set_escape_from_coeffs() {{
     R ru = RUSER();
-    gR2 = ru * ru; gOffset = 0.0; gLogLead = 0.0;
+    gR2 = ru * ru; gOffset = R(0); gLogLead = R(0);
 {chr(10).join(trim)}
     if (d < 2) return;
 {chr(10).join(mags)}
@@ -213,33 +252,33 @@ void set_escape_from_coeffs() {{
     }}
     gR2 = rr * rr;
     if (lead != R(1)) {{
-        gLogLead = flog(lead);
-        gOffset = gLogLead / float(d - 1);
+        gLogLead = rlog(lead);
+        gOffset = gLogLead / R(d - 1);
     }}
 }}
 
 // cdx smooth_escape_log
-float smooth_log(int n, float log_mod) {{
-    float logR = 0.5 * flog(gR2);
-    if (!(logR > 0.0)) logR = 0.6931471805599453;
-    float nu = float(n) + 1.0 - log((log_mod + gOffset) / logR) * uInvLogD;
-    return finite_f(nu) ? nu : float(n);
+R smooth_log(int n, R log_mod) {{
+    R logR = R(0.5) * rlog(gR2);
+    if (!(logR > R(0))) logR = LN2;
+    R nu = R(n) + R(1) - rlog((log_mod + gOffset) / logR) * INVLOGD();
+    return finite_r(nu) ? nu : R(n);
 }}
 
 // cdx smooth_escape_far: evaluate nu past |z| = 1e8
-float smooth_far(int n, C z, R m2) {{
+R smooth_far(int n, C z, R m2) {{
     for (int k = 0; k < {SMOOTH_EXTRA} && m2 <= R({SMOOTH_FAR2:.0e}); ++k) {{
         C nz = fz(z);
         R nm2 = norm2(nz);
         if (!(nm2 <= HUGE)) break;
         z = nz; m2 = nm2; ++n;
     }}
-    return smooth_log(n, 0.5 * flog(m2));
+    return smooth_log(n, R(0.5) * rlog(m2));
 }}
 
 // One orbit from z: its smooth escape value, `esc` the escape flag (the
 // mask, never inferred from the value -- see cdx render_julia).
-float escape_orbit(C z, out bool esc) {{
+R escape_orbit(C z, out bool esc) {{
     esc = false;
     C prev = z;
     for (int n = 0; n < uMaxIter; ++n) {{
@@ -247,7 +286,7 @@ float escape_orbit(C z, out bool esc) {{
         R m2 = norm2(z);
         if (!(m2 <= HUGE)) {{          // overflowed: cdx escape_log_mod
             esc = true;
-            return smooth_log(n + 1, uDeg * cabs_log(prev) + gLogLead);
+            return smooth_log(n + 1, R(uDeg) * cabs_rlog(prev) + gLogLead);
         }}
         if (m2 > gR2) {{
             esc = true;
@@ -255,7 +294,7 @@ float escape_orbit(C z, out bool esc) {{
         }}
         prev = z;
     }}
-    return 0.0;
+    return R(0);
 }}
 """
 
@@ -265,21 +304,23 @@ def escape_julia_source(fp64: bool, nz: int) -> str:
     Output (value, escaped, 0, 1)."""
     decl, acc = _uniform_complex_array("uCoef", nz, fp64)
     dr2, er2 = _uniform_real("uR2", fp64)
+    doff, eoff = _uniform_real("uOffsetU", fp64)
+    dll, ell = _uniform_real("uLogLeadU", fp64)
     load = "\n".join(f"    gc{k} = uCoefAt({k});" for k in range(nz))
     return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
 {decl}
 {acc}
 """ + _escape_core(nz, fp64) + f"""
 {dr2}
-uniform float uOffsetU;
-uniform float uLogLeadU;
+{doff}
+{dll}
 out vec4 o;
 void main() {{
 {load}
-    gR2 = {er2}; gOffset = uOffsetU; gLogLead = uLogLeadU;   // the CPU's own PolyEscape
+    gR2 = {er2}; gOffset = {eoff}; gLogLead = {ell};   // the CPU's own PolyEscape
     bool esc;
-    float v = escape_orbit(pixel_coord(), esc);
-    o = vec4(v, esc ? 1.0 : 0.0, 0.0, 1.0);
+    R v = escape_orbit(pixel_coord(), esc);
+    o = pack_out(v, esc ? 1.0 : 0.0);
 }}
 """)
 
@@ -320,26 +361,26 @@ void main() {{
     C a = pixel_coord();     // the PIXEL is the parameter
 {chr(10).join(coeffs)}
     set_escape_from_coeffs();
-    float outv = 0.0, v;
+    R outv = R(0), v;
     bool pxEsc = false, e;
     if (uUnicritical != 0) {{
         outv = escape_orbit(uSeedAt(0), e);
         pxEsc = e;
     }} else if (uStrategy == 0) {{             // Slowest: escaped iff EVERY orbit escaped
-        float worst = -3.0e38;
+        R worst = R(-3.0e38);
         pxEsc = true;
 {slowest}
-        outv = pxEsc ? worst : 0.0;
+        outv = pxEsc ? worst : R(0);
     }} else if (uStrategy == 1) {{             // Fastest: escaped iff ANY orbit escaped
-        float best = 3.0e38;
+        R best = R(3.0e38);
 {fastest}
-        outv = pxEsc ? best : 0.0;
+        outv = pxEsc ? best : R(0);
     }} else {{                                 // PerCritical
 {pick}
         outv = escape_orbit(s, e);
         pxEsc = e;
     }}
-    o = vec4(outv, pxEsc ? 1.0 : 0.0, 0.0, 1.0);
+    o = pack_out(outv, pxEsc ? 1.0 : 0.0);
 }}
 """)
 

@@ -1468,7 +1468,8 @@ class RenderTask:
                                     self.settings, self.mode, self.cancel, self.cache,
                                     self.potential, self.strategy, self.critical_index,
                                     self.targets, self.lyapunov, self.l_exponent,
-                                    self.engine, self.gpu, report, self._progress)
+                                    self.engine, self.gpu, report, self._progress,
+                                    self._float32_preview(full_buffer_viewport))
             if self.cancel.is_cancelled:
                 return
             self.signals.engine_report.emit(self.request_id, report)
@@ -1477,6 +1478,14 @@ class RenderTask:
             if not self.cancel.is_cancelled:
                 self.signals.failed.emit(self.request_id, str(exc))
 
+
+    def _float32_preview(self, buffer_viewport):
+        """Auto's GPU float32 pass, shown at full resolution while the
+        float64 fix-up runs (a second partial_ready)."""
+        def show(array) -> None:
+            if not self.cancel.is_cancelled:
+                self.signals.partial_ready.emit(self.request_id, array, buffer_viewport)
+        return show
 
     def _progress(self, done: int, total: int) -> None:
         if not self.cancel.is_cancelled:

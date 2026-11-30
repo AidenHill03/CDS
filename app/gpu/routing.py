@@ -1,13 +1,24 @@
 """Which engine renders a request, and what the status chip says about it.
 
 ENGINE SETTING. "auto" (default) | "gpu32" | "gpu64" | "cpu":
-  * auto: GPU float32 while float32 resolves the view; past that, GPU
-    float64 if this GPU has it AND measured faster than the CPU on this
-    machine (see GpuEngine.fp64_beats_cpu), else CPU float64.
-  * gpu32 / gpu64: that engine whenever it can run the request (gpu64
-    without fp64 behaves as auto). Forcing gpu32 past the precision limit is
-    allowed and shows float32 artifacts.
+  * auto: its FINAL image is float64-exact -- the same labels as cdx and
+    smooth values to < 1e-9 relative. While float32 resolves the view it is
+    "GPU float32 + f64 fix-up": a GPU float32 pass (shown at once as a
+    preview), then the CPU recomputes, in float64 with cdx's own per-pixel
+    code, every pixel the float32 pass cannot be trusted with (see
+    fixup_mask), and the rest keep their float32 value. Past the float32
+    limit, CPU float64.
+  * gpu32 / gpu64: that engine, RAW -- no fix-up -- labelled as such
+    (gpu64 without float64 behaves as auto). Forcing gpu32 past the
+    precision limit is allowed and shows float32 artifacts.
   * cpu: always cdx.
+
+WHY THE FIX-UP RUNS ON THE CPU, NOT GPU FLOAT64. GPU float64 agrees with
+cdx to ~1e-14 on short orbits, but its rounding is not cdx's (fused
+multiply-adds, its own division), and orbits near the boundary amplify a
+last-bit difference: measured 3.7e-8 relative at dwell 48 next to a
+Misiurewicz point, 1e-3..1e-1 past dwell 250. So no GPU float64 pass meets
+the 1e-9 criterion, and Auto never uses one for a final image.
 
 PRECISION LIMIT. float32 has a 24-bit significand. A pixel coordinate is
 (centre - scale) + pixel_size * index, so it stays resolved while
@@ -30,7 +41,7 @@ import numpy as np
 
 import cdx
 
-from app.gpu import glsl
+from app.gpu import glsl, parity
 from app.gpu.engine import GpuEngine, GpuJob, GpuShaderError, GpuUnavailable, Uniforms
 
 ENGINE_CHOICES = ("auto", "gpu32", "gpu64", "cpu")
@@ -53,15 +64,21 @@ def past_float32_precision(viewport: cdx.Viewport) -> bool:
 @dataclass
 class EngineReport:
     """What actually rendered a request -- the status chip's text."""
-    engine: str = "cpu"          # "gpu32" | "gpu64" | "cpu"
+    engine: str = "cpu"          # "gpu32" | "gpu32fix" | "gpu64" | "cpu"
     renderer: str = ""           # the GPU's short name when a GPU ran it
     ms: float = 0.0
     reason: str = ""             # why the CPU ran it (empty: the CPU was chosen)
     cached: bool = False
     tiles: int = 0
+    fixup_fraction: float = 0.0  # gpu32fix: the share of pixels recomputed in float64
+    gpu_ms: float = 0.0          # gpu32fix: the float32 pass
+    fixup_ms: float = 0.0        # gpu32fix: the float64 fix-up
 
     def chip_text(self) -> str:
         t = "cached" if self.cached else f"{self.ms:.0f} ms"
+        if self.engine == "gpu32fix":
+            return (f"GPU float32 + f64 fix-up ({100 * self.fixup_fraction:.0f} %) · "
+                    f"{self.renderer} · {t}")
         if self.engine == "gpu32":
             return f"GPU float32 · {self.renderer} · {t}"
         if self.engine == "gpu64":
@@ -75,7 +92,7 @@ class EngineReport:
 
 @dataclass(frozen=True)
 class Decision:
-    engine: str                  # "gpu32" | "gpu64" | "cpu"
+    engine: str                  # "gpu32" | "gpu32fix" | "gpu64" | "cpu"
     reason: str = ""
 
 
@@ -114,9 +131,7 @@ def decide(setting: str, engine: GpuEngine | None, mode: str, viewport: cdx.View
     if setting == "gpu64" and fp64:
         return Decision("gpu64")
     if not past:
-        return Decision("gpu32")
-    if fp64 and engine_fp64_beats_cpu(engine):
-        return Decision("gpu64")
+        return Decision("gpu32fix")
     return Decision("cpu", "auto: past float32 precision")
 
 
@@ -154,7 +169,7 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
     d = int(plan["degree"])
     u.ints["uMaxIter"] = int(settings.max_iter)
     u.floats["uDeg"] = float(d)
-    u.floats["uInvLogD"] = 1.0 / math.log(d) if d >= 2 else 0.0
+    u.reals["uInvLogD"] = 1.0 / math.log(d) if d >= 2 else 0.0
     u.reals["uRUser"] = float(plan["r_user"])
     if mode == "julia":
         coeffs = np.asarray(plan["coeffs"], dtype=np.complex128)
@@ -162,8 +177,8 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
         source = glsl.escape_julia_source(fp64, nz)
         u.complex_arrays["uCoef"] = coeffs
         u.reals["uR2"] = float(plan["R2"])
-        u.floats["uOffsetU"] = float(plan["offset"])
-        u.floats["uLogLeadU"] = float(plan["log_lead"])
+        u.reals["uOffsetU"] = float(plan["offset"])
+        u.reals["uLogLeadU"] = float(plan["log_lead"])
     else:
         nz, na = int(plan["z_terms"]), int(plan["a_terms"])
         s = np.asarray(plan["seeds"], dtype=np.complex128)
@@ -199,11 +214,68 @@ def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
                           tiles=engine.last_stats.tiles)
     if rgba is None:
         return None, report
-    value = rgba[..., 0].astype(np.float64)
+    value = rgba[..., 0].astype(np.float64) + rgba[..., 2].astype(np.float64)
     escaped = rgba[..., 1].astype(np.float64)
     if mode == "julia":
         return np.stack([value, escaped, np.zeros_like(value)]), report
     return np.stack([value, escaped]), report
+
+
+# ---- Auto: float32 pass + float64 fix-up ---------------------------------------------
+# The float32 pass is trusted only where its answer is exact anyway: a pixel
+# it found BOUNDED (value exactly 0, as cdx's) that is farther than
+# parity.BOUNDARY_PX from any pixel with the other label. Everything else is
+# recomputed by cdx in float64:
+#   * pixels within 2 px of an escaped/bounded boundary -- labels flip there;
+#   * escaped pixels with dwell > FIXUP_DWELL -- long orbits leave float64's;
+#   * every other escaped pixel too: a float32 smooth value carries ~1e-7
+#     relative error however short the orbit, and Auto promises < 1e-9.
+#     These are the cheap pixels (dwell <= 50); the bounded ones the float32
+#     pass keeps are the expensive ones (max_iter each).
+FIXUP_DWELL = 50
+
+
+def fixup_mask(value: np.ndarray, escaped: np.ndarray) -> np.ndarray:
+    """uint8 (row, col): 1 where Auto recomputes in float64."""
+    esc = escaped > 0.5
+    flag = esc & (value > FIXUP_DWELL)
+    flag |= parity.near_boundary(esc)
+    flag |= esc
+    return flag.astype(np.uint8)
+
+
+def render_auto_fixup(engine: GpuEngine, plan: dict, rational_map: cdx.RationalMap, param: complex,
+                      mode: str, viewport: cdx.Viewport, settings: cdx.RenderSettings,
+                      strategy: str = "slowest", critical_index: int = 0, cancel=None,
+                      progress=None, on_float32=None) -> tuple[np.ndarray | None, EngineReport]:
+    """Auto below the float32 limit: GPU float32, then the float64 fix-up on
+    the CPU. `on_float32(array)` receives the float32 pass (the preview)."""
+    t0 = time.perf_counter()
+    f32, rep = render_on_gpu(engine, Decision("gpu32"), plan, mode, viewport, settings, strategy,
+                             cancel, progress)
+    report = EngineReport(engine="gpu32fix", renderer=rep.renderer, tiles=rep.tiles, gpu_ms=rep.ms)
+    if f32 is None or (cancel is not None and cancel.is_cancelled):
+        return None, report
+    if on_float32 is not None:
+        on_float32(f32)
+    mask = fixup_mask(f32[0], f32[1])
+    report.fixup_fraction = float(mask.mean())
+    t1 = time.perf_counter()
+    if mask.any():
+        r = cdx.Renderer(map=cdx.Map.custom(rational_map, param), viewport=viewport, settings=settings)
+        value, escaped = r.render_escape_masked(mask, mode == "parameter", _strategy_enum(strategy),
+                                                critical_index, cancel)
+        if cancel is not None and cancel.is_cancelled:
+            return None, report
+        sel = mask.astype(bool)
+        out = f32.copy()
+        out[0][sel] = value[sel]
+        out[1][sel] = escaped[sel]
+    else:
+        out = f32
+    report.fixup_ms = (time.perf_counter() - t1) * 1000.0
+    report.ms = (time.perf_counter() - t0) * 1000.0
+    return out, report
 
 
 # ---- self-test: believe a computation, not an extension string ----------------------
@@ -243,39 +315,3 @@ def self_test(engine: GpuEngine, fp64: bool) -> bool:
         ok = False
     cache[fp64] = ok
     return ok
-
-
-# ---- auto's float64 benchmark ---------------------------------------------------------
-FP64_BENCH_RES = 96
-FP64_BENCH_ITER = 400
-
-
-def engine_fp64_beats_cpu(engine: GpuEngine) -> bool:
-    """Measured once per engine: is GPU float64 faster than cdx on this
-    machine? (Consumer GPUs run doubles at 1/16-1/64 speed -- often still
-    faster than the CPU, sometimes not.) A Mandelbrot view at the edge of
-    the set, mostly interior, on both."""
-    cached = getattr(engine, "_fp64_beats_cpu", None)
-    if cached is not None:
-        return cached
-    result = False
-    try:
-        m = cdx.RationalMap.mandelbrot()
-        vp = cdx.Viewport(complex(-0.75, 0.0), 0.6, FP64_BENCH_RES)
-        st = cdx.RenderSettings()
-        st.max_iter = FP64_BENCH_ITER
-        plan = escape_plan(m, 0j, vp, st, "parameter")
-        job = escape_job(plan, "parameter", vp, st, True)
-        engine.render(job)                       # compile + warm up
-        t0 = time.perf_counter()
-        engine.render(escape_job(plan, "parameter", vp, st, True))
-        gpu_s = time.perf_counter() - t0
-        r = cdx.Renderer(map=cdx.Map.custom(m, 0j), viewport=vp, settings=st)
-        t0 = time.perf_counter()
-        r.render_parameter()
-        cpu_s = time.perf_counter() - t0
-        result = gpu_s < cpu_s
-    except (GpuUnavailable, GpuShaderError):
-        result = False
-    engine._fp64_beats_cpu = result
-    return result

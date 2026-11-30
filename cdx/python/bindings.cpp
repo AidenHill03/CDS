@@ -958,6 +958,35 @@ PYBIND11_MODULE(cdx, m) {
              "interruptible from another thread; on cancellation the (partial) "
              "result should be discarded, not displayed.")
 
+        .def("render_escape_masked",
+             [](const Renderer& r, py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> mask,
+                bool parameter_plane, ParameterStrategy strategy, int critical_index,
+                std::shared_ptr<CancelToken> cancel) {
+                 const int res = r.viewport().resolution;
+                 if (mask.ndim() != 2 || mask.shape(0) != res || mask.shape(1) != res)
+                     throw std::invalid_argument("mask must be (resolution, resolution) uint8");
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 Renderer local = r;
+                 local.set_pixel_mask(mask.data());
+                 Image escaped, labels;
+                 py::array_t<double> arr, escaped_arr;
+                 {
+                     py::gil_scoped_release release;
+                     Image img = parameter_plane
+                         ? local.render_parameter(cp, strategy, critical_index, &escaped)
+                         : local.render_julia(cp, {}, &labels, &escaped);
+                     py::gil_scoped_acquire acquire;
+                     arr = image_to_numpy(std::move(img));
+                     escaped_arr = image_to_numpy(std::move(escaped));
+                 }
+                 return py::make_tuple(arr, escaped_arr);
+             },
+             py::arg("mask"), py::arg("parameter_plane"),
+             py::arg("strategy") = ParameterStrategy::Slowest, py::arg("critical_index") = 0,
+             py::arg("cancel") = nullptr,
+             "(value, escaped) of render_parameter / render_julia (certified "
+             "polynomial) computed only where mask != 0 -- the GPU engine's "
+             "float64 fix-up. Each computed pixel equals a full render's.")
         .def("escape_time_plan",
              [](const Renderer& r, bool parameter_plane, ParameterStrategy strategy,
                 int critical_index) {

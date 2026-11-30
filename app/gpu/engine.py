@@ -145,7 +145,6 @@ class GpuEngine:
         self._surface = None
         self.last_stats = JobStats()
         self._simulate_loss = 0          # test hook: lose the context this many times
-        self._fp64_beats_cpu: bool | None = None
         if _env_flag(FORCE_UNAVAILABLE_ENV):
             self._info = GpuInfo(False, reason="disabled for testing")
             self._ready.set()

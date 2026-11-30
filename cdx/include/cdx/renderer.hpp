@@ -486,6 +486,15 @@ public:
     // (complete_attractors_from_seeds / per_seed_outcomes) -- kept ONLY as a
     // test oracle and for A/B timing.
     void set_reconciled_parameter_path(bool on) { reconciled_parameter_path_ = on; }
+
+    // PIXEL MASK (the GPU engine's float64 fix-up, app/gpu/routing.py): when
+    // set, the certified-polynomial escape-time paths of render_julia and
+    // render_parameter compute only the pixels whose mask byte is nonzero
+    // (mask[row * resolution + col], row 0 at the bottom) and leave the
+    // rest 0 -- each computed pixel bit-identical to a full render, since it
+    // is the same per-pixel code. The caller owns the bytes and keeps them
+    // alive for the render; nullptr (the default) computes everything.
+    void set_pixel_mask(const std::uint8_t* mask) { pixel_mask_ = mask; }
     bool reconciled_parameter_path() const { return reconciled_parameter_path_; }
 
     // --- render modes --------------------------------------------------------
@@ -1030,6 +1039,10 @@ private:
     Viewport       view_;
     RenderSettings settings_;
     bool           reconciled_parameter_path_ = false;   // see set_reconciled_parameter_path
+    const std::uint8_t* pixel_mask_ = nullptr;                // see set_pixel_mask
+    bool masked_out(int col, int row) const {
+        return pixel_mask_ && !pixel_mask_[static_cast<std::size_t>(row) * view_.resolution + col];
+    }
 };
 
 }  // namespace cdx
