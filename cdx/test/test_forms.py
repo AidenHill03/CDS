@@ -3,7 +3,12 @@
 Properties and closed forms:
   * round trip over every Library family and the Kim operator, at several a:
     factored -> P/Q and partial fractions -> P/Q, multiplied out, agree with
-    the form itself and with the map at 64 random points to 1e-12 relative;
+    the form itself and with the map at 64 random points to 1e-12 relative
+    (a partial-fraction sum relative to the sum of its terms' magnitudes:
+    where they cancel, |f| is far below them and no evaluation of the sum
+    can do better than eps times them);
+  * the same over 400 random a for Kim (double poles, a triple zero): every
+    multiplicity found, not just at three chosen values;
   * closed forms: Newton z^3 - 1 = (2/3)z + (1/3)/z^2, McMullen z^2 + a/z^2,
     a triple zero and a 4-fold pole with known residues;
   * simple poles: r = N(pi)/D'(pi);
@@ -74,9 +79,21 @@ def rel(u: complex, v: complex) -> float:
     return 0.0 if m == 0 else abs(u - v) / m
 
 
+def term_size(P: cdx.PartialFractions, z: complex) -> float:
+    """The sum of the magnitudes of P's terms at z: the scale its rounding
+    error is relative to."""
+    s = sum(abs(c) * abs(z) ** i for i, c in enumerate(P.poly))
+    for part in P.parts:
+        s += sum(abs(r) / abs(z - part.pole) ** (k + 1) for k, r in enumerate(part.r))
+    return s
+
+
 def round_trip(m: cdx.RationalMap, a: complex) -> tuple[float, float, float, float]:
     """(factored vs its P/Q, partial vs its P/Q, factored vs the map,
-    partial vs the map) -- worst relative difference over 64 points."""
+    partial vs the map) -- worst relative difference over 64 points; the two
+    partial-fraction ones relative to term_size (the sum can cancel: Kim near
+    a = 0 has |f| ~ 1e-2 of its terms, which then cost 1e-2 in plain relative
+    error however exactly the residues are known)."""
     F = cdx.factored_form(m, a)
     P = cdx.partial_fractions(F)
     Nf, Df = F.expand()
@@ -85,9 +102,10 @@ def round_trip(m: cdx.RationalMap, a: complex) -> tuple[float, float, float, flo
     for z in sample_points(F):
         fz = m.eval(z, a)
         w[0] = max(w[0], rel(F.eval(z), ev(Nf, z) / ev(Df, z)))
-        w[1] = max(w[1], rel(P.eval(z), ev(Np, z) / ev(Dp, z)))
+        pz, ts = P.eval(z), term_size(P, z)
+        w[1] = max(w[1], abs(pz - ev(Np, z) / ev(Dp, z)) / max(ts, abs(pz)))
         w[2] = max(w[2], rel(F.eval(z), fz))
-        w[3] = max(w[3], rel(P.eval(z), fz))
+        w[3] = max(w[3], abs(pz - fz) / max(ts, abs(fz)))
     return tuple(w)
 
 
@@ -99,7 +117,31 @@ for name, m in families:
         w = round_trip(m, a)
         F = cdx.factored_form(m, a)
         check(max(w) < 1e-12 and not F.cancelled and F.degree() == m.degree(a),
-              f"{name} at a={a}: degree {F.degree()}, worst {max(w):.1e}")
+              f"{name} at a={a}: degree {F.degree()}, worst {max(w):.1e} "
+              f"({', '.join(f'{x:.1e}' for x in w)}; zeros {[z.multiplicity for z in F.zeros]}, "
+              f"poles {[p.multiplicity for p in F.poles]})")
+
+# A k-fold root's estimates can sit lopsided around it; the clustering once
+# kept their centroid (~1e-8 off) there and reported a double pole as two
+# simple ones at ~0.3% of random a -- invisible at three fixed values, and
+# which ones hit depended on the platform's rounding.
+kim = from_expr(KIM, "kim")
+rng = random.Random(11)
+lost, worst = [], 0.0
+for _ in range(400):
+    a = complex(rng.uniform(-2, 2.5), rng.uniform(-1, 1))
+    if abs(a - 1) < 0.05 or abs(a) < 0.05:
+        continue          # a = 1: Kim degenerates (N and D vanish); a = 0: likewise
+    F = cdx.factored_form(kim, a)
+    if sorted(p.multiplicity for p in F.poles) != [2, 2] or max(z.multiplicity for z in F.zeros) != 3:
+        lost.append(a)
+    worst = max(worst, max(round_trip(kim, a)))
+# 1e-11, not 1e-12: random a come within 0.05 of a = 0, where N and D both
+# nearly vanish and evaluating the map itself loses a digit (8e-13 seen);
+# the lopsided-centroid bug this guards against costs 1e-8 .. 1e-5.
+check(not lost and worst < 1e-11,
+      f"kim over 400 random a: double poles and the triple zero always found "
+      f"({len(lost)} lost{': ' + str(lost[:3]) if lost else ''}), worst {worst:.1e}")
 
 print("=== closed forms ===")
 F = cdx.factored_form(cdx.RationalMap.newton_cubic(), 0j)

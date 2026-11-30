@@ -109,8 +109,15 @@ Cplx polish_multiple(const std::vector<Cplx>& c, Cplx centre, int m, double spre
         z -= step;
         if (std::abs(step) <= 1e-16 * scale_of(z)) break;
     }
-    // Keep the polish only when it stayed inside the cluster.
-    if (std::abs(z - centre) <= 2.0 * std::max(spread, 1e-12 * scale_of(centre))) return z;
+    // Keep the polish only when it stayed near the cluster. "Near" is the
+    // scale an m-fold root is determined to, eps^(1/m) |z|, not just the
+    // estimates' own spread: they converge linearly and can sit lopsided
+    // around the root, so their centroid may be several spreads off (Kim's
+    // double poles: centroid 2.5e-8 off, spread 6e-9). Rejecting a correct
+    // polish there kept the centroid, cost ~1e-6 in the residues, and made
+    // the step-2 merge test fail -- a double pole reported as two simple ones.
+    const double det = m > 1 ? std::pow(2.220446049250313e-16, 1.0 / m) : 1e-12;
+    if (std::abs(z - centre) <= 4.0 * std::max(spread, det * scale_of(centre))) return z;
     return centre;
 }
 
