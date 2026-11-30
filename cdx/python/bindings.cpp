@@ -27,6 +27,7 @@
 #include "cdx/analysis.hpp"
 #include "cdx/detection.hpp"
 #include "cdx/forms.hpp"
+#include "cdx/lyapunov.hpp"
 #include "cdx/text.hpp"
 
 #include <atomic>
@@ -1336,4 +1337,44 @@ PYBIND11_MODULE(cdx, m) {
           "fixed_points and find_attractors' attracting cycles (each with "
           "period and multiplier) into one report -- the data-extraction "
           "call app.session wraps for the sandbox UI.");
+
+    // ---- Lyapunov exponents (cdx/lyapunov.hpp) -------------------------------
+    py::class_<LyapunovOrbit>(m, "LyapunovOrbit")
+        .def_readonly("value", &LyapunovOrbit::value,
+                      "Finite-time chi; -inf when superattracting, NaN on bad input.")
+        .def_readonly("terms", &LyapunovOrbit::terms)
+        .def_readonly("superattracting", &LyapunovOrbit::superattracting)
+        .def_readonly("escaped", &LyapunovOrbit::escaped)
+        .def_readonly("nan", &LyapunovOrbit::nan)
+        .def_property_readonly("last", [](const LyapunovOrbit& r) { return chart_to_plane(r.last); },
+                               "z_N (complex(inf, 0) for infinity).");
+
+    const auto parse_metric = [](const std::string& s) {
+        const std::string k = trim_lower(s);
+        if (k == "spherical") return LyapunovMetric::Spherical;
+        if (k == "euclidean") return LyapunovMetric::Euclidean;
+        throw py::value_error("metric must be 'spherical' or 'euclidean', not '" + s + "'");
+    };
+    m.def("lyapunov_orbit",
+          [parse_metric](const RationalMap& map, Cplx a, Cplx z0, int burn_in, int n,
+                         const std::string& metric) {
+              const LyapunovMetric mt = parse_metric(metric);
+              const SphereFraction f = SphereFraction::from_map(map, a);
+              py::gil_scoped_release release;
+              return lyapunov_orbit(f, chart_point(z0), burn_in, n, mt);
+          },
+          py::arg("map"), py::arg("a"), py::arg("z0"), py::arg("burn_in") = 100,
+          py::arg("n") = 1000, py::arg("metric") = "spherical",
+          "Finite-time Lyapunov exponent of z0's orbit: the mean of log f#(z_k) "
+          "(spherical) or log|f'(z_k)| (euclidean) over k = burn_in .. n-1.");
+    m.def("spherical_derivative",
+          [](const RationalMap& map, Cplx a, Cplx z) {
+              const SphereFraction f = SphereFraction::from_map(map, a);
+              ChartPoint p = chart_point(z);
+              double t;
+              sphere_step(f, p, LyapunovMetric::Spherical, t);
+              return std::exp(t);
+          },
+          py::arg("map"), py::arg("a"), py::arg("z"),
+          "f#(z) = |f'(z)|(1+|z|^2)/(1+|f(z)|^2), finite at poles and at infinity.");
 }

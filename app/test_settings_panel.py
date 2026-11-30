@@ -236,9 +236,9 @@ def main() -> None:
     check(len(live_applied) == 1 and live_applied[0].max_iter == 203
           and live_applied[0].color_palette == "viridis",
           "a Coloring change keeps the Rendering values already applied (merged, not reverted)")
-    check(set(RENDERING_GROUPS) == {"Rendering", "Parameter plane", "Navigation", "Cache"}
+    check(set(RENDERING_GROUPS) == {"Rendering", "Parameter plane", "Lyapunov", "Navigation", "Cache"}
           and set(COLORING_GROUPS) == {"Coloring", "Green's function"},
-          "Rendering: rendering/parameter plane/navigation/cache; Coloring: coloring/Green's")
+          "Rendering: rendering/parameter plane/Lyapunov/navigation/cache; Coloring: coloring/Green's")
 
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else 'SOME CHECKS FAILED'} "
           f"({failures} failure{'' if failures == 1 else 's'})")

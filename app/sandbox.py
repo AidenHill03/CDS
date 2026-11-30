@@ -66,6 +66,7 @@ from app.library_panel import (LibraryPanel, _placeholder_icon, default_dynamica
 from app.mathdisplay import FormulaView
 from app.metadata_header import MetadataHeader, describe_parameter_role
 from app.orbit_panel import OrbitPanel
+from app import lyapunov
 from app.orbit_tracker import OrbitTracker
 from app.pane import Pane
 from app.render_cache import RenderCache
@@ -1565,6 +1566,10 @@ class ImageView(QWidget):
     # The Targets fate of the pixel under the cursor ("→ 1", "other:
     # 2-cycle", "undecided"), or "" off a Targets image -- for the Info tab.
     target_fate_changed = Signal(str)
+    # The Lyapunov exponent at the cursor ("χ = −0.5928 · exact (cycle)"):
+    # the pixel's own orbit on the dynamical plane, the largest over the
+    # free critical orbits on the parameter plane; "" off the plane.
+    cursor_chi_changed = Signal(str)
     # True when the cursor enters this pane, False when it leaves -- the
     # window shows a transient controls hint for the pane (pane_hint).
     hover_changed = Signal(bool)
@@ -1775,6 +1780,26 @@ class ImageView(QWidget):
         rel_x = (w.real - (vp.center.real - vp.scale)) / (2.0 * vp.scale)
         rel_y = (vp.center.imag + vp.scale - w.imag) / (2.0 * vp.scale)
         return QPointF(rel_x * width, rel_y * height)
+
+    def chi_text_at(self, w: complex) -> str:
+        """The Lyapunov readout for the point w under the cursor (see
+        cursor_chi_changed). A z0 orbit or a few critical orbits of N
+        steps: well under a millisecond each, so computed on every move."""
+        st, rs = self.session.settings, self.session.render_settings
+        m = self.session.map
+        try:
+            if self.pane.render_mode in PARAMETER_PLANE_MODES:
+                best = lyapunov.critical_chi(m, w, st.lyapunov_burn_in, st.lyapunov_n,
+                                             st.lyapunov_metric, rs.tol)
+                if best is None:
+                    return ""
+                chi, index = best
+                return f"{chi.text()} · max over free critical orbits (#{index})"
+            cycles = self.orbit_tracker._facts_for(m, self.session.param).attracting_cycles
+            return lyapunov.orbit_chi(m, self.session.param, w, st.lyapunov_burn_in,
+                                      st.lyapunov_n, st.lyapunov_metric, cycles, rs.tol).text()
+        except Exception:   # a degenerate map or parameter: no readout, never a crash
+            return ""
 
     # ---- cursor readout: live coordinate + mode-dependent sampled value ---------
     def cursor_readout_text(self, pixel: QPoint | QPointF) -> str:
@@ -2643,6 +2668,7 @@ class ImageView(QWidget):
         self.cursor_readout_changed.emit(self.cursor_readout_text(pos))
         self.target_fate_changed.emit(
             (self._sample_at_pixel(pos) or "") if self._buffer_mode in TARGETS_MODES else "")
+        self.cursor_chi_changed.emit(self.chi_text_at(self._pixel_to_complex(pos_f)))
 
     def enterEvent(self, event) -> None:
         self._update_cursor(QApplication.queryKeyboardModifiers())
@@ -2654,6 +2680,7 @@ class ImageView(QWidget):
             self._update_cursor()
         self.cursor_readout_changed.emit("")
         self.target_fate_changed.emit("")
+        self.cursor_chi_changed.emit("")
         self.hover_changed.emit(False)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -3519,6 +3546,7 @@ class SandboxWindow(QMainWindow):
             view.viewport_changed.connect(lambda p=pane: self._on_viewport_changed(p))
             view.cursor_readout_changed.connect(self._on_cursor_readout_changed)
             view.target_fate_changed.connect(self._on_target_fate)
+            view.cursor_chi_changed.connect(self._on_cursor_chi)
             view.hover_changed.connect(lambda inside, p=pane: self._on_pane_hover(p, inside))
             # No pane-capturing lambda needed here -- mousePressEvent
             # always emits pane_activated (moving focus) BEFORE a release
@@ -5749,6 +5777,10 @@ class SandboxWindow(QMainWindow):
     def _on_target_fate(self, text: str) -> None:
         if hasattr(self, "info_panel"):
             self.info_panel.set_fate(text)
+
+    def _on_cursor_chi(self, text: str) -> None:
+        if hasattr(self, "info_panel"):
+            self.info_panel.set_chi(text, lyapunov.chi_note(self.session.settings.lyapunov_metric))
 
     def _on_cursor_readout_changed(self, text: str) -> None:
         self._status_cursor_text = text

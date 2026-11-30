@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 
 import cdx
 
+from app.lyapunov import Chi, orbit_chi
+
 
 def _is_finite(z: complex) -> bool:
     return math.isfinite(z.real) and math.isfinite(z.imag)
@@ -81,6 +83,8 @@ class OrbitTracker:
         self.state: OrbitState | None = None
         self._facts_key: tuple[str, complex] | None = None
         self._facts: cdx.DynamicalFacts | None = None
+        self._chi_key: tuple | None = None
+        self._chi: Chi | None = None
 
     def reset_if_stale(self, rational_map: cdx.RationalMap, param: complex) -> None:
         key = (rational_map.serialize(), param)
@@ -126,6 +130,22 @@ class OrbitTracker:
             self._facts_key = key
             self._facts = cdx.dynamical_facts(rational_map, param)
         return self._facts
+
+    def chi(self, rational_map: cdx.RationalMap, param: complex, burn_in: int, n: int,
+            metric: str, tol: float) -> Chi | None:
+        """The Lyapunov exponent of the seeded z0's orbit (its own N steps,
+        independent of how far Step/Run has gone), exact when that orbit
+        ends on a discovered attracting cycle. Cached per (map, a, z0,
+        B, N, metric, tol); None when nothing is seeded."""
+        if self.state is None:
+            return None
+        key = (rational_map.serialize(), param, self.state.z0, burn_in, n, metric, tol)
+        if key != self._chi_key:
+            facts = self._facts_for(rational_map, param)
+            self._chi = orbit_chi(rational_map, param, self.state.z0, burn_in, n, metric,
+                                  facts.attracting_cycles, tol)
+            self._chi_key = key
+        return self._chi
 
     def classify(self, rational_map: cdx.RationalMap, param: complex, max_iter: int,
                 tol: float) -> OrbitClassification:

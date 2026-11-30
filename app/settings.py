@@ -110,6 +110,13 @@ DEFAULT_GREENS_POTENTIAL = "pragmatic"
 PARAMETER_STRATEGY_CHOICES = ("slowest", "fastest", "per_critical")
 DEFAULT_PARAMETER_STRATEGY = "slowest"
 
+# The orbit Lyapunov exponent chi (app/lyapunov.py, cdx/lyapunov.hpp): the
+# mean of log f# over steps B .. N-1, after a burn-in of B steps.
+DEFAULT_LYAPUNOV_BURN_IN = 100
+DEFAULT_LYAPUNOV_N = 1000
+LYAPUNOV_METRIC_CHOICES = ("spherical", "euclidean")
+DEFAULT_LYAPUNOV_METRIC = "spherical"
+
 # Stage 4: arrow-key parameter-marker nudging (app.sandbox.ImageView.
 # keyPressEvent). Step is in SCREEN pixels, converted to a complex delta
 # through the active parameter pane's own viewport at move time (see
@@ -211,6 +218,14 @@ FIELD_SPECS: dict[str, FieldSpec] = {
     # doc comment), so an out-of-range value here is harmless, not invalid --
     # ceiling is arbitrary headroom past any Custom map's realistic critical
     # point count.
+    # N <= B is not refused here (two fields, validated one at a time): the
+    # engine then averages the single step after the burn-in.
+    "lyapunov_burn_in": FieldSpec(int, 0, 100_000, DEFAULT_LYAPUNOV_BURN_IN,
+                                  "Lyapunov burn-in B (steps skipped)"),
+    "lyapunov_n": FieldSpec(int, 1, 1_000_000, DEFAULT_LYAPUNOV_N,
+                            "Lyapunov steps N (averages steps B to N − 1)"),
+    "lyapunov_metric": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_METRIC,
+                                 "Lyapunov metric", choices=LYAPUNOV_METRIC_CHOICES),
     "parameter_critical_index": FieldSpec(int, 0, 63, 0,
                                           "Parameter plane tracked critical point index "
                                           "(per_critical strategy only)"),
@@ -248,6 +263,9 @@ class Settings:
     parameter_critical_index: int = 0
     param_marker_step: float = DEFAULT_PARAM_MARKER_STEP
     param_marker_rate: float = DEFAULT_PARAM_MARKER_RATE
+    lyapunov_burn_in: int = DEFAULT_LYAPUNOV_BURN_IN
+    lyapunov_n: int = DEFAULT_LYAPUNOV_N
+    lyapunov_metric: str = DEFAULT_LYAPUNOV_METRIC
 
     def sanitized(self) -> Settings:
         """A copy with every field individually validated, out-of-range or

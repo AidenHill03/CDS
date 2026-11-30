@@ -1,0 +1,89 @@
+// lyapunov.hpp -- orbit Lyapunov exponents on the Riemann sphere.
+//
+//   chi_N(z0) = 1/(N-B) * sum_{k=B}^{N-1} log f#(z_k),
+//   f#(z)     = |f'(z)| (1+|z|^2) / (1+|f(z)|^2)     (spherical derivative)
+//
+// SPHERE-FIRST, with no pole or infinity special cases. With f = N/D (the
+// map's own fraction at a, not reduced) the spherical derivative is
+//
+//   f#(z) = |N'D - ND'| (1+|z|^2) / (|N|^2 + |D|^2),
+//
+// finite at a pole (D = 0) as well as anywhere else. It is invariant under
+// the isometry z -> 1/z, so for |z| > 1 the same formula is evaluated in the
+// chart w = 1/z on h(w) = f(1/w) = N~(w)/D~(w), N~(w) = w^d N(1/w) (the
+// coefficients reversed, d = max(deg N, deg D)). Every evaluation is then at
+// a point with |x| <= 1: nothing overflows, and z = infinity is just w = 0.
+// The orbit point is carried the same way, as x plus a flag saying which
+// chart x is in, and f(z) = N/D is stored as N/D or, when |N| > |D|, as its
+// reciprocal D/N -- so a pole lands exactly on infinity (w = 0), not on a
+// 1e300 sentinel.
+//
+// EUCLIDEAN metric (log|f'|, the classic pictures): f'(z) = (N'D-ND')/D^2 in
+// the plane chart and, for z = 1/w, f'(z) = -w^2 h'(w). It is undefined at
+// infinity and infinite at a pole, so an orbit reaching either stops
+// contributing: the average is over the finite terms (from k = 0 if the
+// orbit got there before the burn-in ended, then leaving out exact
+// critical-point hits -- the seed of a critical orbit). See
+// LyapunovOrbit::escaped.
+//
+// CRITICAL POINTS have f# = 0. A term is clamped at log(1e-300); an orbit
+// with any clamped term after the burn-in is on (or has numerically landed
+// on) a superattracting cycle, and chi is reported as -infinity, flagged.
+//
+// GPU PORT (prompt C): lyapunov_orbit() and sphere_step() are plain loops
+// over flat double arrays -- no allocation, no virtual calls, no
+// std::complex -- so they translate to a shader directly.
+#pragma once
+
+#include "cdx/rational.hpp"
+
+#include <vector>
+
+namespace cdx {
+
+enum class LyapunovMetric { Spherical, Euclidean };
+
+// f = N/D at one parameter, padded to a common degree d, as flat real/imag
+// arrays for both charts. Built once per (map, a); read-only afterwards.
+struct SphereFraction {
+    int d = 0;                       // max(deg N, deg D); 0 = constant map
+    // Plane chart, ascending: index k multiplies z^k. Length d+1.
+    std::vector<double> nr, ni, dr, di;
+    // Reciprocal chart (w = 1/z), ascending in w: the plane arrays reversed.
+    std::vector<double> rnr, rni, rdr, rdi;
+
+    static SphereFraction from_map(const RationalMap& map, Cplx a);
+    static SphereFraction from_coefficients(const std::vector<Cplx>& N, const std::vector<Cplx>& D);
+};
+
+// A point on the sphere in chart form: z = x when !recip, z = 1/x when recip
+// (|x| <= 1 is maintained by sphere_step; x = 0 with recip is infinity).
+struct ChartPoint {
+    double xr = 0.0, xi = 0.0;
+    bool recip = false;
+};
+
+ChartPoint chart_point(Cplx z);           // infinity / non-finite components -> recip, x = 0
+Cplx       chart_to_plane(const ChartPoint& p);   // infinity -> (inf, 0)
+
+struct LyapunovOrbit {
+    double value = 0.0;          // the finite-time chi; -inf when superattracting
+    int    terms = 0;            // how many log terms were averaged
+    bool   superattracting = false;   // a clamped term (f# < 1e-300) after the burn-in
+    bool   escaped = false;      // Euclidean only: the orbit reached infinity or a pole
+    bool   nan = false;          // a non-finite coefficient or input
+    ChartPoint last;             // z_N
+};
+
+// One step: x -> f(x), plus log f#(x) (or log|f'(x)|) at the starting point.
+// Returns false when the Euclidean term is undefined (x at infinity or a
+// pole); log_term is then +inf. log_term is unclamped.
+bool sphere_step(const SphereFraction& f, ChartPoint& p, LyapunovMetric metric, double& log_term);
+
+// chi over k = burn_in .. n-1 (n > burn_in >= 0), starting at p0.
+LyapunovOrbit lyapunov_orbit(const SphereFraction& f, ChartPoint p0, int burn_in, int n,
+                             LyapunovMetric metric);
+
+constexpr double kLyapunovLogClamp = -690.7755278982137;   // log(1e-300)
+
+}  // namespace cdx

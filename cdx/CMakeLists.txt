@@ -34,7 +34,7 @@ if(MSVC)
 endif()
 
 # ---- core library -----------------------------------------------------------
-add_library(cdx_core STATIC src/renderer.cpp src/expr.cpp src/rational.cpp src/roots.cpp src/analysis.cpp src/rational_parser.cpp src/special_polys.cpp src/composed.cpp src/critical_orbits.cpp src/detection.cpp src/forms.cpp)
+add_library(cdx_core STATIC src/renderer.cpp src/expr.cpp src/rational.cpp src/roots.cpp src/analysis.cpp src/rational_parser.cpp src/special_polys.cpp src/composed.cpp src/critical_orbits.cpp src/detection.cpp src/forms.cpp src/lyapunov.cpp)
 target_include_directories(cdx_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 find_package(Threads REQUIRED)

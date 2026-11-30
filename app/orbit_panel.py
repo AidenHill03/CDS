@@ -28,6 +28,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout,
                                QWidget)
 
+from app.lyapunov import chi_tooltip
 from app.widgets import FlowLayout
 
 _SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
@@ -55,8 +56,9 @@ def format_magnitude(x: float) -> str:
     return f"{mantissa}·10{str(int(exponent)).translate(_SUPERSCRIPT)}"
 
 
-def orbit_readout(state, classification) -> str:
-    """The strip's one-line readout, from OrbitTracker's state and classify()."""
+def orbit_readout(state, classification, chi=None) -> str:
+    """The strip's one-line readout, from OrbitTracker's state, classify()
+    and (optionally) chi() -- the Lyapunov exponent, last."""
     if state is None:
         return ""
     n = state.n
@@ -72,7 +74,8 @@ def orbit_readout(state, classification) -> str:
         fate = ""
     if fate and c.multiplier is not None:
         fate += f", |λ| = {format_magnitude(abs(c.multiplier))}"
-    return f"{text} · {fate}" if fate else text
+    text = f"{text} · {fate}" if fate else text
+    return f"{text} · {chi.text()}" if chi is not None else text
 
 
 class OrbitPanel(QFrame):
@@ -223,5 +226,8 @@ class OrbitPanel(QFrame):
         classification = tracker.classify(self.session.map, self.session.param,
                                           self.session.render_settings.max_iter,
                                           self.session.render_settings.tol)
-        self._readout_label.setText(orbit_readout(tracker.state, classification))
-        self._readout_label.setToolTip(classification.text)
+        st, rs = self.session.settings, self.session.render_settings
+        chi = tracker.chi(self.session.map, self.session.param, st.lyapunov_burn_in,
+                          st.lyapunov_n, st.lyapunov_metric, rs.tol)
+        self._readout_label.setText(orbit_readout(tracker.state, classification, chi))
+        self._readout_label.setToolTip(f"{classification.text}\n\n{chi_tooltip(st.lyapunov_metric)}")

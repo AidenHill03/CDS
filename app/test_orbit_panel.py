@@ -108,10 +108,17 @@ def main() -> None:
     text = panel._readout_label.text()
     check(text.startswith("n = 200 · z₂₀₀ = ") and "→ attracting 2-cycle, |λ| = " in text,
           f"basilica: 'n = 200 · z₂₀₀ = … · → attracting 2-cycle, |λ| = …' ({text!r})")
+    st = session.settings
+    chi = view.orbit_tracker.chi(session.map, session.param, st.lyapunov_burn_in, st.lyapunov_n,
+                                 st.lyapunov_metric, session.render_settings.tol)
     check(text == orbit_readout(view.orbit_tracker.state, view.orbit_tracker.classify(
               session.map, session.param, session.render_settings.max_iter,
-              session.render_settings.tol)),
-          "the readout comes from OrbitTracker.classify (no second fate computation)")
+              session.render_settings.tol), chi),
+          "the readout comes from OrbitTracker.classify and .chi (no second fate computation)")
+    check(text.endswith(" · Lyapunov χ = −∞ (superattracting)"),
+          "the basilica's 2-cycle {0, −1} is superattracting: the readout ends 'Lyapunov χ = −∞ (superattracting)'")
+    check("superattracting" in panel._readout_label.toolTip() and "spherical" in panel._readout_label.toolTip(),
+          "the tooltip explains χ = −∞ under the spherical metric")
     check(format_magnitude(5.8e-4) == "5.8·10⁻⁴" and format_magnitude(0.0) == "0"
           and format_magnitude(0.25) == "0.25",
           "|λ| reads 5.8·10⁻⁴ below 10⁻³, plain digits above")
