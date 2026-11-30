@@ -174,6 +174,22 @@ def main() -> None:
         check(False, "an unknown match raises ValueError")
     except ValueError:
         check(True, "an unknown match raises ValueError")
+    # Non-ASCII: "∞" (and " ∞ ", "INF") are infinity on every compiler (MSVC
+    # once encoded the literal in the ANSI code page); anything else non-ASCII
+    # is a ValueError quoting the whole character (the parsers once quoted
+    # one byte of it -- invalid UTF-8, so a UnicodeDecodeError instead).
+    check(all(np.array_equal(r.render_parameter_targets("0", [(v, "converges")])[0], base)
+              for v in ("∞", " ∞ ", "INF", "Infinity")), "'∞', ' ∞ ', 'INF', 'Infinity' are all the target ∞")
+    for v in ("∞x", "é", "z+à"):
+        try:
+            r.render_parameter_targets("0", [(v, "converges")])
+            msg = None
+        except ValueError as e:
+            msg = str(e)
+        except Exception as e:   # noqa: BLE001 -- the failure being guarded against
+            msg = f"{type(e).__name__}: {e}"
+        bad = v.strip("z+")[0]
+        check(msg is not None and f"unexpected character '{bad}'" in msg, f"{v!r} raises ValueError: {msg!r}")
 
     print("\nDynamical plane (basilica z² - 1):")
     r = renderer("z^2+a", 0j, 2.0, 129, 300, param=complex(-1, 0))

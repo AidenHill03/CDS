@@ -25,8 +25,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
 endif()
 
 # MSVC defines M_PI (used by several tests) only with _USE_MATH_DEFINES.
+# /utf-8: read the sources as UTF-8 and keep narrow literals UTF-8. Without it
+# MSVC encodes "\u221e" in the ANSI code page (where there is no infinity
+# sign), so the bindings' "∞" target never matched what Python sends.
 if(MSVC)
   add_compile_definitions(_USE_MATH_DEFINES)
+  add_compile_options(/utf-8)
 endif()
 
 # ---- core library -----------------------------------------------------------

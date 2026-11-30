@@ -27,6 +27,7 @@
 #include "cdx/analysis.hpp"
 #include "cdx/detection.hpp"
 #include "cdx/forms.hpp"
+#include "cdx/text.hpp"
 
 #include <atomic>
 #include <cctype>
@@ -101,11 +102,11 @@ Expr compile_or_throw(const std::string& src, const std::string& what) {
 }
 
 std::string trim_lower(std::string s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    while (!s.empty() && ascii_space(s.back())) s.pop_back();
     std::size_t i = 0;
-    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    while (i < s.size() && ascii_space(s[i])) ++i;
     s.erase(0, i);
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : s) c = ascii_lower(c);   // ASCII only: s is UTF-8 (cdx/text.hpp)
     return s;
 }
 

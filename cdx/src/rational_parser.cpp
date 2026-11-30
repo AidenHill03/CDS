@@ -25,6 +25,7 @@
 // =============================================================================
 #include "cdx/rational_parser.hpp"
 #include "cdx/special_polys.hpp"
+#include "cdx/text.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -462,7 +463,7 @@ struct Parser {
     explicit Parser(const std::string& s) : src(s) {}
 
     void skip_ws() {
-        while (pos < src.size() && std::isspace(static_cast<unsigned char>(src[pos]))) ++pos;
+        while (pos < src.size() && ascii_space(src[pos])) ++pos;
     }
     bool eof() { skip_ws(); return pos >= src.size(); }
     char peek() { skip_ws(); return pos < src.size() ? src[pos] : '\0'; }
@@ -542,11 +543,11 @@ struct Parser {
         if (accept('-')) neg = true;
         else if (accept('+')) neg = false;
         skip_ws();
-        if (pos >= src.size() || !std::isdigit(static_cast<unsigned char>(src[pos]))) {
+        if (pos >= src.size() || !ascii_digit(src[pos])) {
             return fail("exponent must be a literal integer");
         }
         const std::size_t start = pos;
-        while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) ++pos;
+        while (pos < src.size() && ascii_digit(src[pos])) ++pos;
         long v = std::strtol(src.substr(start, pos - start).c_str(), nullptr, 10);
         if (parenthesized) {
             skip_ws();
@@ -572,6 +573,7 @@ struct Parser {
         skip_ws();
         if (pos >= src.size()) return fail("unexpected end of expression");
         const char c = src[pos];
+        const std::size_t c_at = pos;
 
         if (c == '(') {
             ++pos;
@@ -580,7 +582,7 @@ struct Parser {
             return true;
         }
 
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') {
+        if (ascii_digit(c) || c == '.') {
             const char* start = src.c_str() + pos;
             char* end = nullptr;
             const double v = std::strtod(start, &end);
@@ -597,14 +599,14 @@ struct Parser {
             return true;
         }
 
-        if (std::isalpha(static_cast<unsigned char>(c))) {
+        if (ascii_alpha(c)) {
             const std::size_t start = pos;
             // '_' is scanned as part of an identifier only so the special-
             // polynomial names (hermite_e, chebyshev_t, ...) can be
             // recognized; a parameter name containing one is still
             // rejected below, exactly as before.
             while (pos < src.size() &&
-                   (std::isalnum(static_cast<unsigned char>(src[pos])) || src[pos] == '_')) ++pos;
+                   (ascii_alnum(src[pos]) || src[pos] == '_')) ++pos;
             const std::string id = src.substr(start, pos - start);
 
             if (id == "z") { out = frac_z(); return true; }
@@ -641,7 +643,7 @@ struct Parser {
             return true;
         }
 
-        return fail(std::string("unexpected character '") + c + "'");
+        return fail("unexpected character '" + char_at(src, c_at) + "'");
     }
 
     // d(expr): the '(' is already consumed.
@@ -678,7 +680,7 @@ struct Parser {
         // Degree: a bare non-negative integer literal, then ','.
         skip_ws();
         const std::size_t dstart = pos;
-        while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) ++pos;
+        while (pos < src.size() && ascii_digit(src[pos])) ++pos;
         if (pos == dstart) return fail(id + ": degree must be an integer literal");
         const std::string digits = src.substr(dstart, pos - dstart);
         skip_ws();
