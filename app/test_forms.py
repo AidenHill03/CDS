@@ -74,6 +74,14 @@ def points_away_from(pts, n=64, seed=11):
     return out
 
 
+def term_size(P: cdx.PartialFractions, z: complex) -> float:
+    """The sum of the magnitudes of P's terms at z (cdx/test/test_forms.py)."""
+    s = sum(abs(c) * abs(z) ** i for i, c in enumerate(P.poly))
+    for part in P.parts:
+        s += sum(abs(r) / abs(z - part.pole) ** (k + 1) for k, r in enumerate(part.r))
+    return s
+
+
 def library_round_trip() -> None:
     print("\nround trip over the Library:")
     from app.session import default_library
@@ -88,8 +96,12 @@ def library_round_trip() -> None:
             worst = 0.0
             for z in points_away_from([r.point for r in list(F.zeros) + list(F.poles)]):
                 fz = m.eval(z, a)
-                worst = max(worst, rel(ev(Nf, z) / ev(Df, z), fz), rel(ev(Np, z) / ev(Dp, z), fz),
-                            rel(F.eval(z), fz), rel(P.eval(z), fz))
+                # The partial-fraction sum relative to its terms' magnitudes:
+                # where they cancel (Kim near a = 0), |f| is far below them
+                # and no evaluation of the sum beats eps times them.
+                ts = max(term_size(P, z), abs(fz))
+                worst = max(worst, rel(ev(Nf, z) / ev(Df, z), fz), abs(ev(Np, z) / ev(Dp, z) - fz) / ts,
+                            rel(F.eval(z), fz), abs(P.eval(z) - fz) / ts)
             check(worst < 1e-12 and not F.cancelled and F.degree() == m.degree(a),
                   f"{name} at a = {forms.pretty_number(a)}: degree {F.degree()}, worst {worst:.1e}")
 
