@@ -110,6 +110,21 @@ DEFAULT_GREENS_POTENTIAL = "pragmatic"
 PARAMETER_STRATEGY_CHOICES = ("slowest", "fastest", "per_critical")
 DEFAULT_PARAMETER_STRATEGY = "slowest"
 
+# The orbit Lyapunov exponent chi (app/lyapunov.py, cdx/lyapunov.hpp): the
+# mean of log f# over steps B .. N-1, after a burn-in of B steps.
+DEFAULT_LYAPUNOV_BURN_IN = 100
+DEFAULT_LYAPUNOV_N = 1000
+LYAPUNOV_METRIC_CHOICES = ("spherical", "euclidean")
+DEFAULT_LYAPUNOV_METRIC = "spherical"
+LYAPUNOV_STRATEGY_CHOICES = ("max", "min", "per_critical")
+DEFAULT_LYAPUNOV_STRATEGY = "max"
+DEFAULT_LYAPUNOV_CLAMP = 2.0
+# Mirrors app.lyapunov.COLORMAP_NAMES (kept literal here: settings imports nothing from app).
+LYAPUNOV_COLORMAP_CHOICES = ("dusk", "orchid")
+DEFAULT_LYAPUNOV_COLORMAP = "dusk"
+DEFAULT_LYAPUNOV_L_SAMPLES = 2000
+DEFAULT_LYAPUNOV_L_RATIONAL_DIVISOR = 16
+
 # Stage 4: arrow-key parameter-marker nudging (app.sandbox.ImageView.
 # keyPressEvent). Step is in SCREEN pixels, converted to a complex delta
 # through the active parameter pane's own viewport at move time (see
@@ -211,6 +226,33 @@ FIELD_SPECS: dict[str, FieldSpec] = {
     # doc comment), so an out-of-range value here is harmless, not invalid --
     # ceiling is arbitrary headroom past any Custom map's realistic critical
     # point count.
+    # N <= B is not refused here (two fields, validated one at a time): the
+    # engine then averages the single step after the burn-in.
+    "lyapunov_burn_in": FieldSpec(int, 0, 100_000, DEFAULT_LYAPUNOV_BURN_IN,
+                                  "Lyapunov burn-in B (steps skipped)"),
+    "lyapunov_n": FieldSpec(int, 1, 1_000_000, DEFAULT_LYAPUNOV_N,
+                            "Lyapunov steps N (averages steps B to N − 1)"),
+    "lyapunov_metric": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_METRIC,
+                                 "Lyapunov metric", choices=LYAPUNOV_METRIC_CHOICES),
+    # The parameter plane's combination of the free critical orbits' chi --
+    # Slowest/Fastest (parameter_strategy) mean nothing for chi. per_critical
+    # follows parameter_critical_index.
+    "lyapunov_strategy": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_STRATEGY,
+                                   "Lyapunov parameter plane: critical orbits",
+                                   choices=LYAPUNOV_STRATEGY_CHOICES),
+    # L(a) / bifurcation measure (app/lyapunov.py): the backward-orbit
+    # estimator's samples M, and how much lower the resolution of an
+    # ESTIMATED (rational) family's render is -- M root solves per pixel;
+    # polynomials are exact and ignore both. A divisor, not a fixed size, so
+    # the quarter-resolution preview stays a quarter of the cost.
+    "lyapunov_L_samples": FieldSpec(int, 100, 1_000_000, DEFAULT_LYAPUNOV_L_SAMPLES,
+                                    "L(a) samples M (rational maps)"),
+    "lyapunov_L_rational_divisor": FieldSpec(int, 1, 256, DEFAULT_LYAPUNOV_L_RATIONAL_DIVISOR,
+                                             "L(a) resolution divisor (rational maps)"),
+    "lyapunov_clamp": FieldSpec(float, 0.0, 1000.0, DEFAULT_LYAPUNOV_CLAMP,
+                                "Lyapunov colour range ±L", exclusive_minimum=True),
+    "lyapunov_colormap": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_COLORMAP, "Lyapunov colour map",
+                                   choices=LYAPUNOV_COLORMAP_CHOICES),
     "parameter_critical_index": FieldSpec(int, 0, 63, 0,
                                           "Parameter plane tracked critical point index "
                                           "(per_critical strategy only)"),
@@ -248,6 +290,14 @@ class Settings:
     parameter_critical_index: int = 0
     param_marker_step: float = DEFAULT_PARAM_MARKER_STEP
     param_marker_rate: float = DEFAULT_PARAM_MARKER_RATE
+    lyapunov_burn_in: int = DEFAULT_LYAPUNOV_BURN_IN
+    lyapunov_n: int = DEFAULT_LYAPUNOV_N
+    lyapunov_metric: str = DEFAULT_LYAPUNOV_METRIC
+    lyapunov_strategy: str = DEFAULT_LYAPUNOV_STRATEGY
+    lyapunov_clamp: float = DEFAULT_LYAPUNOV_CLAMP
+    lyapunov_colormap: str = DEFAULT_LYAPUNOV_COLORMAP
+    lyapunov_L_samples: int = DEFAULT_LYAPUNOV_L_SAMPLES
+    lyapunov_L_rational_divisor: int = DEFAULT_LYAPUNOV_L_RATIONAL_DIVISOR
 
     def sanitized(self) -> Settings:
         """A copy with every field individually validated, out-of-range or

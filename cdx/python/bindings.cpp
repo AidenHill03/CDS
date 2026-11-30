@@ -27,6 +27,7 @@
 #include "cdx/analysis.hpp"
 #include "cdx/detection.hpp"
 #include "cdx/forms.hpp"
+#include "cdx/lyapunov.hpp"
 #include "cdx/text.hpp"
 
 #include <atomic>
@@ -168,6 +169,13 @@ Family family_from_py(const std::string& s) {
             "quintic/multibrot5, mcmullen2, mcmullen3, newton3");
     }
     return f;
+}
+
+LyapunovMetric parse_lyapunov_metric(const std::string& s) {
+    const std::string k = trim_lower(s);
+    if (k == "spherical") return LyapunovMetric::Spherical;
+    if (k == "euclidean") return LyapunovMetric::Euclidean;
+    throw py::value_error("metric must be 'spherical' or 'euclidean', not '" + s + "'");
 }
 
 }  // namespace
@@ -1118,6 +1126,72 @@ PYBIND11_MODULE(cdx, m) {
              "and return value as render_parameter_targets. A composed map has no "
              "compiled form: every pixel is undecided (-2).")
 
+        .def("render_julia_lyapunov",
+             [](const Renderer& r, int burn_in, int n, const std::string& metric, bool exact,
+                std::shared_ptr<CancelToken> cancel) {
+                 LyapunovOptions o{burn_in, n, parse_lyapunov_metric(metric), exact};
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 LyapunovImages res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_julia_lyapunov(o, cp);
+                 }
+                 return py::make_tuple(image_to_numpy(std::move(res.chi)),
+                                       image_to_numpy(std::move(res.kind)),
+                                       image_to_numpy(std::move(res.period)));
+             },
+             py::arg("burn_in") = 100, py::arg("n") = 1000, py::arg("metric") = "spherical",
+             py::arg("exact") = true, py::arg("cancel") = nullptr,
+             "Lyapunov exponent per pixel, dynamical plane: (chi, kind, period). chi is "
+             "exact (1/p) log|lambda| where an attracting cycle resolves (kind 1), else "
+             "the finite-time mean of log f# (kind 0); -inf superattracting (kind 2), "
+             "NaN undefined (kind 3). Row 0 at the bottom.")
+        .def("render_parameter_lyapunov",
+             [](const Renderer& r, int burn_in, int n, const std::string& metric,
+                const std::string& strategy, int critical_index, bool exact,
+                std::shared_ptr<CancelToken> cancel) {
+                 LyapunovOptions o{burn_in, n, parse_lyapunov_metric(metric), exact};
+                 const std::string k = trim_lower(strategy);
+                 LyapunovCombine c;
+                 if (k == "max") c = LyapunovCombine::Max;
+                 else if (k == "min") c = LyapunovCombine::Min;
+                 else if (k == "per_critical" || k == "percritical") c = LyapunovCombine::PerCritical;
+                 else throw py::value_error("strategy must be 'max', 'min' or 'per_critical', not '" +
+                                            strategy + "'");
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 LyapunovImages res;
+                 {
+                     py::gil_scoped_release release;
+                     res = r.render_parameter_lyapunov(o, c, critical_index, cp);
+                 }
+                 return py::make_tuple(image_to_numpy(std::move(res.chi)),
+                                       image_to_numpy(std::move(res.kind)),
+                                       image_to_numpy(std::move(res.period)),
+                                       image_to_numpy(std::move(res.critical)));
+             },
+             py::arg("burn_in") = 100, py::arg("n") = 1000, py::arg("metric") = "spherical",
+             py::arg("strategy") = "max", py::arg("critical_index") = 0, py::arg("exact") = true,
+             py::arg("cancel") = nullptr,
+             "Lyapunov exponent per pixel, parameter plane, over the free critical "
+             "orbits: (chi, kind, period, critical). strategy 'max' (default), 'min' or "
+             "'per_critical' (critical_index, clamped). critical: the label the value "
+             "came from, -1 where there is none.")
+
+        .def("render_parameter_lyapunov_exponent",
+             [](const Renderer& r, int samples, std::uint64_t seed, std::shared_ptr<CancelToken> cancel) {
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 Image se, ex, L;
+                 {
+                     py::gil_scoped_release release;
+                     L = r.render_parameter_lyapunov_exponent(samples, seed, &se, &ex, cp);
+                 }
+                 return py::make_tuple(image_to_numpy(std::move(L)), image_to_numpy(std::move(se)),
+                                       image_to_numpy(std::move(ex)));
+             },
+             py::arg("samples") = 2000, py::arg("seed") = 0x5eed1a9u, py::arg("cancel") = nullptr,
+             "L(a) per parameter pixel: (L, std_error, exact). Exact for a certified "
+             "polynomial, else the backward-orbit estimate with the same seed at every pixel.")
+
         .def("render_basin",
              [](const Renderer& r, const std::vector<Cycle>& cycles,
                 std::shared_ptr<CancelToken> cancel) {
@@ -1336,4 +1410,62 @@ PYBIND11_MODULE(cdx, m) {
           "fixed_points and find_attractors' attracting cycles (each with "
           "period and multiplier) into one report -- the data-extraction "
           "call app.session wraps for the sandbox UI.");
+
+    // ---- Lyapunov exponents (cdx/lyapunov.hpp) -------------------------------
+    py::class_<LyapunovOrbit>(m, "LyapunovOrbit")
+        .def_readonly("value", &LyapunovOrbit::value,
+                      "Finite-time chi; -inf when superattracting, NaN on bad input.")
+        .def_readonly("terms", &LyapunovOrbit::terms)
+        .def_readonly("superattracting", &LyapunovOrbit::superattracting)
+        .def_readonly("escaped", &LyapunovOrbit::escaped)
+        .def_readonly("nan", &LyapunovOrbit::nan)
+        .def_property_readonly("last", [](const LyapunovOrbit& r) { return chart_to_plane(r.last); },
+                               "z_N (complex(inf, 0) for infinity).");
+
+    m.def("lyapunov_orbit",
+          [](const RationalMap& map, Cplx a, Cplx z0, int burn_in, int n,
+             const std::string& metric) {
+              const LyapunovMetric mt = parse_lyapunov_metric(metric);
+              const SphereFraction f = SphereFraction::from_map(map, a);
+              py::gil_scoped_release release;
+              return lyapunov_orbit(f, chart_point(z0), burn_in, n, mt);
+          },
+          py::arg("map"), py::arg("a"), py::arg("z0"), py::arg("burn_in") = 100,
+          py::arg("n") = 1000, py::arg("metric") = "spherical",
+          "Finite-time Lyapunov exponent of z0's orbit: the mean of log f#(z_k) "
+          "(spherical) or log|f'(z_k)| (euclidean) over k = burn_in .. n-1.");
+    py::class_<LyapunovExponent>(m, "LyapunovExponent")
+        .def_readonly("value", &LyapunovExponent::value)
+        .def_readonly("std_error", &LyapunovExponent::std_error)
+        .def_readonly("samples", &LyapunovExponent::samples)
+        .def_readonly("exact", &LyapunovExponent::exact)
+        .def_readonly("ok", &LyapunovExponent::ok);
+    m.def("polynomial_lyapunov_exponent",
+          [](const RationalMap& map, Cplx a, int max_iter) {
+              py::gil_scoped_release release;
+              return polynomial_lyapunov_exponent(map, a, max_iter);
+          },
+          py::arg("map"), py::arg("a"), py::arg("max_iter") = 10000,
+          "L(f) = log d + sum over finite critical points (with multiplicity) of "
+          "G_f(c), exactly; .ok is False when f is not a polynomial at a.");
+    m.def("estimate_lyapunov_exponent",
+          [](const RationalMap& map, Cplx a, int samples, int burn_in, std::uint64_t seed, Cplx w0) {
+              py::gil_scoped_release release;
+              return estimate_lyapunov_exponent(map, a, samples, burn_in, seed, w0);
+          },
+          py::arg("map"), py::arg("a"), py::arg("samples") = 2000, py::arg("burn_in") = 50,
+          py::arg("seed") = 0x5eed1a9u,
+          py::arg("w0") = Cplx(0.3141592653589793, 0.2718281828459045),
+          "L(f) estimated as the mean of log f# along a random backward orbit "
+          "(the same random stream for the same seed); .std_error by batch means.");
+    m.def("spherical_derivative",
+          [](const RationalMap& map, Cplx a, Cplx z) {
+              const SphereFraction f = SphereFraction::from_map(map, a);
+              ChartPoint p = chart_point(z);
+              double t;
+              sphere_step(f, p, LyapunovMetric::Spherical, t);
+              return std::exp(t);
+          },
+          py::arg("map"), py::arg("a"), py::arg("z"),
+          "f#(z) = |f'(z)|(1+|z|^2)/(1+|f(z)|^2), finite at poles and at infinity.");
 }

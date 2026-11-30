@@ -31,6 +31,8 @@ class InfoPanel(QTextBrowser):
         self._map_formula = ""
         self._formula_image = None
         self._fate = ""
+        self._chi = ""
+        self._chi_note = ""
         self.setContentsMargins(0, 0, 0, 0)
         self.document().setDocumentMargin(14)
         self.refresh()
@@ -53,6 +55,17 @@ class InfoPanel(QTextBrowser):
         if text != self._fate:
             self._fate = text
             self.refresh()
+
+    def set_chi(self, text: str, note: str = "") -> None:
+        """The Lyapunov chip: chi at the cursor ("χ = −0.5928 · exact
+        (cycle)"); "" hides it. `note` is the metric's one-line caveat,
+        shown under the chip."""
+        if (text, note) != (self._chi, self._chi_note):
+            self._chi, self._chi_note = text, note
+            self.refresh()
+
+    def chi_text(self) -> str:
+        return self._chi
 
     def fate_text(self) -> str:
         return self._fate
@@ -89,10 +102,17 @@ class InfoPanel(QTextBrowser):
     def refresh(self) -> None:
         scroll = self.verticalScrollBar().value()
         doc = controls.info_html(self._extra, self._platform)
-        if self._fate:
-            doc = (f'<p><b>Under the cursor</b>&nbsp;&nbsp;<span style="background:'
-                   f'{theme.color("raised").name()}; padding:2px 6px;">&nbsp;{html.escape(self._fate)}'
-                   f'&nbsp;</span></p>\n') + doc
+        chips = [t for t in (self._fate, self._chi) if t]
+        if chips:
+            bg = theme.color("raised").name()
+            spans = "&nbsp;&nbsp;".join(
+                f'<span style="background:{bg}; padding:2px 6px;">&nbsp;{html.escape(t)}&nbsp;</span>'
+                for t in chips)
+            note = ""
+            if self._chi and self._chi_note:
+                note = (f'<p style="color:{theme.color("muted").name()}; font-size:small;">'
+                        f'{html.escape(self._chi_note)}</p>')
+            doc = f'<p><b>Under the cursor</b>&nbsp;&nbsp;{spans}</p>\n{note}' + doc
         if self._this_map:
             cells = "".join(f"<tr><td>{html.escape(k)}</td><td>&nbsp;&nbsp;{html.escape(v)}</td></tr>"
                             for k, v in self._this_map)
