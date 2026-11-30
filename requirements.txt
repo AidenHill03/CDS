@@ -1,4 +1,8 @@
 numpy
-PySide6
+# PySide6 and shiboken6 are pinned together, to the version CI last ran green
+# on macOS, Windows and Ubuntu (run 46358511581). A bump goes through CI first:
+# Qt minor releases have changed plugin lookup and exit-time teardown here.
+PySide6==6.12.0
+shiboken6==6.12.0
 scipy
 pillow
