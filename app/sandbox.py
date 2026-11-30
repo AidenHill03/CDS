@@ -70,6 +70,8 @@ from app import lyapunov
 from app.orbit_tracker import OrbitTracker
 from app.pane import Pane
 from app.render_cache import RenderCache
+from app.gpu.engine import GpuEngine
+from app.gpu.routing import EngineReport
 from app.session import (DEFAULT_PARAMETER_VIEW_CENTER, DEFAULT_PARAMETER_VIEW_SCALE,
                          L_MODES, LYAPUNOV_MODES, PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES, RENDER_MODES,
                          TARGETS_MODES,
@@ -1376,6 +1378,11 @@ class RenderSignals(QObject):
     partial_ready = Signal(int, object, object)   # request_id, render_map() payload, buffer viewport
     full_ready = Signal(int, object, object)       # request_id, render_map() payload, buffer viewport
     failed = Signal(int, str)                       # request_id, error message
+    # What rendered the full image (app.gpu.routing.EngineReport), emitted
+    # just before full_ready; and GPU tile progress (request_id, done, total
+    # pixels), emitted from the GPU engine's thread during the full stage.
+    engine_report = Signal(int, object)
+    progress = Signal(int, int, int)
 
 
 class RenderTask:
@@ -1392,7 +1399,8 @@ class RenderTask:
                 strategy: str = "slowest", critical_index: int = 0,
                 targets: TargetsConfig | None = None,
                 lyapunov_config: "lyapunov.LyapunovConfig | None" = None,
-                l_exponent_config: "lyapunov.LExponentConfig | None" = None):
+                l_exponent_config: "lyapunov.LExponentConfig | None" = None,
+                engine: str = "cpu", gpu=None):
         self.request_id = request_id
         self.rational_map = rational_map
         self.param = param
@@ -1420,6 +1428,9 @@ class RenderTask:
         self.targets = targets.copy() if targets is not None else None
         self.lyapunov = lyapunov_config   # frozen: safe to share across threads
         self.l_exponent = l_exponent_config
+        # Engine setting and the app's GpuEngine (app/gpu): see render_map.
+        self.engine = engine
+        self.gpu = gpu
         self.signals = RenderSignals()
 
     def run(self) -> None:
@@ -1445,22 +1456,31 @@ class RenderTask:
             preview_array = render_map(self.rational_map, self.param, preview_buffer_viewport,
                                        self.settings, self.mode, self.cancel, self.cache,
                                        self.potential, self.strategy, self.critical_index,
-                                       self.targets, self.lyapunov, self.l_exponent)
+                                       self.targets, self.lyapunov, self.l_exponent,
+                                       self.engine, self.gpu)
             if self.cancel.is_cancelled:
                 return
             self.signals.partial_ready.emit(self.request_id, preview_array, preview_buffer_viewport)
 
             full_buffer_viewport = _overscanned(self.viewport, FULL_OVERSCAN_FACTOR)
+            report = EngineReport()
             full_array = render_map(self.rational_map, self.param, full_buffer_viewport,
                                     self.settings, self.mode, self.cancel, self.cache,
                                     self.potential, self.strategy, self.critical_index,
-                                    self.targets, self.lyapunov, self.l_exponent)
+                                    self.targets, self.lyapunov, self.l_exponent,
+                                    self.engine, self.gpu, report, self._progress)
             if self.cancel.is_cancelled:
                 return
+            self.signals.engine_report.emit(self.request_id, report)
             self.signals.full_ready.emit(self.request_id, full_array, full_buffer_viewport)
         except Exception as exc:   # report to the GUI thread rather than crashing the pool
             if not self.cancel.is_cancelled:
                 self.signals.failed.emit(self.request_id, str(exc))
+
+
+    def _progress(self, done: int, total: int) -> None:
+        if not self.cancel.is_cancelled:
+            self.signals.progress.emit(self.request_id, done, total)
 
 
 # ---- Part 2: finder jobs off the UI thread -------------------------------------------
@@ -3477,12 +3497,19 @@ class ExportImageDialog(QDialog):
 
 
 class SandboxWindow(QMainWindow):
-    def __init__(self, layout_settings: QSettings | None = None):
+    def __init__(self, layout_settings: QSettings | None = None, gpu_engine=None):
         """`layout_settings`: where window geometry and dock state are restored
         from and saved to on close (main() passes default_layout_settings();
         None -- tests, tools -- means start from the default layout and save
-        nothing)."""
+        nothing). `gpu_engine`: the app's app.gpu.engine.GpuEngine (main()
+        creates one; None -- tests, tools -- renders everything on the CPU
+        and the status chip says so)."""
         super().__init__()
+        self.gpu_engine = gpu_engine
+        # Per pane: the last full render's EngineReport, and the GPU tile
+        # progress of the render in flight (fraction, or None).
+        self._engine_report: dict = {}
+        self._gpu_progress: dict = {}
         self.setWindowTitle(PRODUCT_NAME)   # the product name, not an internal milestone tag
         self.setMinimumSize(MIN_WINDOW_SIZE)
         self.resize(DEFAULT_WINDOW_SIZE)
@@ -5545,7 +5572,8 @@ class SandboxWindow(QMainWindow):
                           self.session.settings.parameter_critical_index,
                           self.session.targets,
                           lyapunov.LyapunovConfig.from_settings(self.session.settings),
-                          lyapunov.LExponentConfig.from_settings(self.session.settings))
+                          lyapunov.LExponentConfig.from_settings(self.session.settings),
+                          self.session.settings.engine, self.gpu_engine)
         self.render_start_count += 1
         # Bound methods, not lambdas: PySide resolves `self` (this window,
         # a QObject on the GUI thread) as the receiver and correctly
@@ -5553,9 +5581,34 @@ class SandboxWindow(QMainWindow):
         task.signals.partial_ready.connect(self._on_partial_ready)
         task.signals.full_ready.connect(self._on_full_ready)
         task.signals.failed.connect(self._on_render_failed)
+        task.signals.engine_report.connect(self._on_engine_report)
+        task.signals.progress.connect(self._on_render_progress)
+        self._gpu_progress[pane] = None
         pane.pending_tasks[request_id] = task
         self._thread_pool.start(_Runnable(task))
         self._set_render_stage(pane, "preview")
+
+    def _on_engine_report(self, request_id: int, report) -> None:
+        pane = self._pane_for_render_id(request_id)
+        if pane is None or request_id != pane.request_id:
+            return
+        self._engine_report[pane] = report
+        self._gpu_progress[pane] = None
+
+    def _on_render_progress(self, request_id: int, done: int, total: int) -> None:
+        pane = self._pane_for_render_id(request_id)
+        if pane is None or request_id != pane.request_id or total <= 0:
+            return
+        if self._render_stage.get(pane) != "full":
+            return   # the preview's progress is not worth a status update
+        self._gpu_progress[pane] = done / total
+        self._refresh_render_status()
+
+    def engine_status(self, pane=None) -> str:
+        """The chip text for what rendered `pane`'s last full image (the
+        focused pane by default), or "" before any."""
+        report = self._engine_report.get(pane if pane is not None else self._focused_pane)
+        return report.chip_text() if report is not None else ""
 
     def _on_partial_ready(self, request_id: int, payload, buffer_viewport: cdx.Viewport) -> None:
         pane = self._pane_for_render_id(request_id)
@@ -5730,12 +5783,15 @@ class SandboxWindow(QMainWindow):
         busy = [(p, st) for p, st in self._render_stage.items()
                 if st is not None and (self.coupled_view_action.isChecked() or p is self._focused_pane)]
         if not busy:
-            return "Ready", False
+            return (self.engine_status() or "Ready"), False
         names = {("parameter plane" if p.render_mode in PARAMETER_PLANE_MODES else "dynamical plane")
                  for p, _ in busy}
         what = names.pop() if len(names) == 1 else "both planes"
         stage = "preview" if any(st == "preview" for _, st in busy) else "full"
-        return f"Rendering {what} · {stage}", True
+        fractions = [self._gpu_progress.get(p) for p, st in busy if st == "full"]
+        fractions = [f for f in fractions if f is not None]
+        tiles = f" · GPU tiles {100 * min(fractions):.0f} %" if fractions else ""
+        return f"Rendering {what} · {stage}{tiles}", True
 
     def _refresh_render_status(self) -> None:
         if hasattr(self, "top_bar"):
@@ -5946,15 +6002,23 @@ class SandboxWindow(QMainWindow):
             shutdown = getattr(panel, "shutdown", None)
             if callable(shutdown):
                 shutdown()
+        if self.gpu_engine is not None:
+            # After cancelling: a render waiting on the GPU sees its job fail
+            # (GpuUnavailable) or its cancel token, and returns.
+            self.gpu_engine.shutdown()
 
 
 def main(extra_panels=()) -> None:
     """Runs the app. `extra_panels` is a sequence of factories, each called with
     the window and returning (widget, tab title) -- how the composition root
     (phoenix.py) attaches research-module panels; app/ itself imports none."""
+    if sys.platform == "win32":
+        # Real driver OpenGL, not ANGLE or Qt's software fallback: the GPU
+        # engine needs a 3.3 core context (app/gpu). Must precede QApplication.
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseDesktopOpenGL)
     app = QApplication(sys.argv)
     theme.apply(app)
-    window = SandboxWindow(layout_settings=default_layout_settings())
+    window = SandboxWindow(layout_settings=default_layout_settings(), gpu_engine=GpuEngine())
     for factory in extra_panels:
         widget, title = factory(window)
         window.add_panel(widget, title)   # placement: the widget's own `placement`, else sidebar

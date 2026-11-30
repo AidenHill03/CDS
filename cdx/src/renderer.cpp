@@ -1166,6 +1166,95 @@ Image Renderer::render_parameter_polynomial(ParameterStrategy strategy, int crit
 }
 
 // -----------------------------------------------------------------------------
+// GPU port: see EscapeTimePlan. Mirrors render_julia_polynomial and
+// render_parameter_polynomial's dispatch decision for decision.
+// -----------------------------------------------------------------------------
+EscapeTimePlan Renderer::escape_time_plan(bool parameter_plane, ParameterStrategy strategy,
+                                          int critical_index) const {
+    EscapeTimePlan plan;
+    plan.r_user = settings_.escape_radius;
+    if (map_.family() == Family::Composed) { plan.reason = "composed map"; return plan; }
+    if (!map_.escape_certified()) { plan.reason = "rational map"; return plan; }
+    const RationalMap* custom = map_.custom_map();
+    const std::optional<Family> recognized = custom ? recognize_family(*custom) : std::nullopt;
+    const std::optional<Family> fam = custom ? recognized : std::optional<Family>(map_.family());
+
+    // f's coefficients at one parameter, ascending, trailing zeros trimmed.
+    auto coeffs_at = [&](Cplx p, std::vector<Cplx>& out) {
+        out.clear();
+        if (custom) {
+            if (!custom->polynomial_coefficients(p, out)) out.clear();
+        } else {   // built-in z^d + p
+            const int d = map_.degree();
+            out.assign(static_cast<std::size_t>(d) + 1, Cplx(0.0, 0.0));
+            out[0] = p;
+            out[static_cast<std::size_t>(d)] = Cplx(1.0, 0.0);
+        }
+        while (!out.empty() && out.back() == Cplx(0.0, 0.0)) out.pop_back();
+    };
+
+    if (!parameter_plane) {
+        plan.degree = map_.degree();
+        coeffs_at(map_.param(), plan.coeffs);
+        if (plan.coeffs.size() < 3) { plan.reason = "degree below 2"; return plan; }
+        const PolyEscape esc = poly_escape(map_, recognized, map_.param(), settings_.escape_radius);
+        plan.R2 = esc.R2;
+        plan.offset = esc.offset;
+        plan.log_lead = esc.log_lead;
+        plan.ok = true;
+        return plan;
+    }
+
+    // Parameter plane: the coefficients as polynomials in a.
+    if (custom) {
+        const PolyCoeffsInA fit = custom->compile_polynomial_coefficients_in_a();
+        if (!fit.valid) { plan.reason = "coefficients not polynomial in a"; return plan; }
+        plan.z_terms = fit.z_terms;
+        plan.a_terms = fit.a_terms;
+        plan.coef_in_a = fit.coef;
+    } else {
+        const int d = map_.degree();
+        plan.z_terms = d + 1;
+        plan.a_terms = 2;
+        plan.coef_in_a.assign(static_cast<std::size_t>(2 * (d + 1)), Cplx(0.0, 0.0));
+        plan.coef_in_a[1] = Cplx(1.0, 0.0);                                      // a^1 z^0
+        plan.coef_in_a[static_cast<std::size_t>(2 * d)] = Cplx(1.0, 0.0);        // a^0 z^d
+    }
+
+    // Same split as render_parameter_polynomial.
+    FreeCriticalStructure free_s;
+    if (custom && !recognized) free_s = custom->free_critical_structure();
+    plan.unicritical = !custom || recognized || free_s.generic_free_count <= 1;
+    if (plan.unicritical) {
+        plan.degree = fam ? Map(*fam, Cplx(0.0, 0.0)).degree() : custom->degree(Cplx(0.0, 0.0));
+        if (fam) {
+            plan.seeds = {Map::critical_point(*fam, Cplx(0.0, 0.0))};   // z^d + a: 0 for every a
+        } else if (custom->critical_points_constant()) {
+            plan.seeds = {map_.critical_point_at(Cplx(1.0, 0.0))};
+        } else {
+            plan.reason = "critical point moves with a";
+            return plan;
+        }
+        plan.ok = true;
+        return plan;
+    }
+    plan.degree = custom->degree(Cplx(0.0, 0.0));
+    if (strategy == ParameterStrategy::PerCritical) {
+        const CriticalLabelBase base = custom->critical_label_base();
+        if (!base.constant) { plan.reason = "critical points move with a"; return plan; }
+        plan.seeds = base.points;
+    } else {
+        if (!custom->critical_points_constant()) { plan.reason = "critical points move with a"; return plan; }
+        plan.seeds = custom->free_critical_points(
+            Cplx(1.0, 0.0), custom->distinct_critical_points(Cplx(1.0, 0.0)), free_s);
+    }
+    if (!plan.seeds.empty())
+        plan.critical_index = std::clamp(critical_index, 0, static_cast<int>(plan.seeds.size()) - 1);
+    plan.ok = true;
+    return plan;
+}
+
+// -----------------------------------------------------------------------------
 // Sphere-aware, multi-critical, escape-radius-free rational path -- see
 // render_parameter's own header doc comment for the full derivation and the
 // git-history context (the reverted "AllCaptured/FastestCapture/PerCritical"

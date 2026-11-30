@@ -958,6 +958,32 @@ PYBIND11_MODULE(cdx, m) {
              "interruptible from another thread; on cancellation the (partial) "
              "result should be discarded, not displayed.")
 
+        .def("escape_time_plan",
+             [](const Renderer& r, bool parameter_plane, ParameterStrategy strategy,
+                int critical_index) {
+                 const EscapeTimePlan p = r.escape_time_plan(parameter_plane, strategy, critical_index);
+                 py::dict d;
+                 d["ok"] = p.ok;
+                 d["reason"] = p.reason;
+                 d["degree"] = p.degree;
+                 d["r_user"] = p.r_user;
+                 d["coeffs"] = p.coeffs;
+                 d["R2"] = p.R2;
+                 d["offset"] = p.offset;
+                 d["log_lead"] = p.log_lead;
+                 d["z_terms"] = p.z_terms;
+                 d["a_terms"] = p.a_terms;
+                 d["coef_in_a"] = p.coef_in_a;
+                 d["seeds"] = p.seeds;
+                 d["unicritical"] = p.unicritical;
+                 d["critical_index"] = p.critical_index;
+                 return d;
+             },
+             py::arg("parameter_plane"), py::arg("strategy") = ParameterStrategy::Slowest,
+             py::arg("critical_index") = 0,
+             "What the GPU port needs to reproduce the certified-polynomial escape-time "
+             "paths of render_julia / render_parameter: a dict (see the C++ "
+             "EscapeTimePlan). ok=False with a reason when a shader cannot reproduce it.")
         .def("render_parameter",
              [](const Renderer& r, std::shared_ptr<CancelToken> cancel,
                 ParameterStrategy strategy, int critical_index) {

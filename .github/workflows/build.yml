@@ -74,7 +74,8 @@ jobs:
             xvfb zip \
             libegl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
-            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libfontconfig1 libdbus-1-3
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libfontconfig1 libdbus-1-3 \
+            libgl1 libglx-mesa0 libgl1-mesa-dri
       # v0.5.0-beta.2's CI run confirmed the fix above: QT_DEBUG_PLUGINS=1
       # on the Linux self-test step (see that step below) showed the ACTUAL
       # failure was "libxkbcommon-x11.so.0: cannot open shared object file"
@@ -208,6 +209,34 @@ jobs:
             echo "=== $mod ==="
             python -m "$mod"
           done
+
+      # The GPU engine (app/gpu) against cdx. Runners have no GPU, so it runs
+      # on a SOFTWARE OpenGL: Mesa llvmpipe under xvfb on Linux, Qt's bundled
+      # opengl32sw.dll (also llvmpipe) on Windows. CDX_GPU_ALLOW_SOFTWARE is
+      # a test-only switch -- the app itself treats llvmpipe as "no usable
+      # GPU" -- and CDX_GPU_REQUIRE turns "no context" into a failure, so
+      # these two never pass by skipping. macOS runners may or may not give
+      # a 3.3 core context; there the GL sections skip with a message. The
+      # CPU-fallback checks (every mode with the GPU forced off) run on all.
+      - name: GPU engine tests (software OpenGL)
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONPATH: ${{ steps.cdx_ext.outputs.dir }}
+          CDX_GPU_ALLOW_SOFTWARE: "1"
+        run: |
+          export QT_QPA_PLATFORM_PLUGIN_PATH="${{ steps.qt_plugins.outputs.path }}"
+          set -e
+          case "${{ runner.os }}" in
+            Linux)
+              export LIBGL_ALWAYS_SOFTWARE=1 CDX_GPU_REQUIRE=1
+              xvfb-run -a -s "-screen 0 1280x1024x24" python -m app.gpu.test_gpu ;;
+            Windows)
+              export QT_OPENGL=software CDX_GPU_REQUIRE=1
+              python -m app.gpu.test_gpu ;;
+            *)
+              python -m app.gpu.test_gpu ;;
+          esac
 
       - name: Run the approximation module's tests (offscreen)
         shell: bash
