@@ -10,8 +10,18 @@ endif()
 
 # -O3 plus warnings. Deliberately NOT -ffast-math: the escape and NaN guards
 # rely on IEEE semantics.
+#
+# -ffp-contract=off: no fused multiply-add contraction. Without it the result
+# of the same arithmetic depends on the target, not the source: AppleClang on
+# arm64 contracts by default, and so does GCC (GNU mode) wherever the baseline
+# ISA has FMA (Ubuntu 26.04's GCC 15), while x86-64 macOS and MSVC do not.
+# Different evaluation forms of one polynomial (the built-in Family formula
+# 2*a*b vs CompiledMap's Horner zr*zi + zi*zr) are bit-identical in plain
+# IEEE double but not once one side is fused, and the renders and tests that
+# compare them (test_rational_pq's BYTE-IDENTICAL acceptance check) then
+# differ per platform. Every operation rounds once, as written, everywhere.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
-  add_compile_options(-O3 -Wall -Wextra)
+  add_compile_options(-O3 -Wall -Wextra -ffp-contract=off)
 endif()
 
 # MSVC defines M_PI (used by several tests) only with _USE_MATH_DEFINES.
