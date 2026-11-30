@@ -1,8 +1,9 @@
 name: build
 
 # Genuine per-platform builds -- PyInstaller cannot cross-compile, so each
-# of macos-latest/windows-latest/ubuntu-latest builds and packages ON
-# ITSELF, producing three real, native artifacts, not one file claiming
+# of macos-latest (Apple Silicon), macos-15-intel, windows-latest and
+# ubuntu-latest builds and packages ON ITSELF, producing four real,
+# native artifacts, not one file claiming
 # to work everywhere (see complexdynamics.spec's own docstring).
 
 on:
@@ -17,8 +18,18 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # macos-latest is Apple Silicon (arm64) only; Intel Macs need their own
+      # build on an Intel runner (a "Bad CPU type" on an Intel Mac is what
+      # v0.9.0-beta.1's macOS zip gave). A universal2 app would need
+      # universal2 builds of Python and every wheel, so it is two zips.
+      # `artifact` names the zip; `arch`, where set, is checked on the
+      # packaged executable so a runner-image change can't silently swap it.
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        include:
+          - { os: macos-latest,   artifact: macOS,       arch: arm64 }
+          - { os: macos-15-intel, artifact: macOS-Intel, arch: x86_64 }
+          - { os: windows-latest, artifact: Windows }
+          - { os: ubuntu-latest,  artifact: Linux }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -218,6 +229,17 @@ jobs:
           PYTHONPATH: ${{ steps.cdx_ext.outputs.dir }}
         run: pyinstaller complexdynamics.spec --noconfirm
 
+      - name: Packaged executable is ${{ matrix.arch }}
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          got=$(lipo -archs "dist/Project Phoenix.app/Contents/MacOS/Project Phoenix")
+          echo "packaged executable: $got"
+          if [ "$got" != "${{ matrix.arch }}" ]; then
+            echo "::error::expected ${{ matrix.arch }}, got $got"
+            exit 1
+          fi
+
       # THE gate: a bundle that does not open is a failed build, full
       # stop -- not a warning, not a "known issue," a failed CI job. Runs
       # the packaged artifact's REAL default platform plugin (cocoa on
@@ -291,17 +313,18 @@ jobs:
           # below are the REAL bundle paths PyInstaller produced from
           # PRODUCT_NAME verbatim ("Project Phoenix", with the space),
           # quoted so bash treats each as one argument.
+          ZIP="ProjectPhoenix-${{ matrix.artifact }}.zip"
           if [ "${{ runner.os }}" = "macOS" ]; then
-            ditto -c -k --sequesterRsrc --keepParent "dist/Project Phoenix.app" out/ProjectPhoenix-macOS.zip
+            ditto -c -k --sequesterRsrc --keepParent "dist/Project Phoenix.app" "out/$ZIP"
           elif [ "${{ runner.os }}" = "Windows" ]; then
-            (cd dist && 7z a -r ../out/ProjectPhoenix-Windows.zip "Project Phoenix")
+            (cd dist && 7z a -r "../out/$ZIP" "Project Phoenix")
           else
-            (cd dist && zip -r ../out/ProjectPhoenix-Linux.zip "Project Phoenix")
+            (cd dist && zip -r "../out/$ZIP" "Project Phoenix")
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ProjectPhoenix-${{ runner.os }}
+          name: ProjectPhoenix-${{ matrix.artifact }}
           path: out/*.zip
           if-no-files-found: error
 
@@ -318,7 +341,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Flatten the three per-OS artifact zips
+      - name: Flatten the per-platform artifact zips
         run: |
           mkdir -p release
           find artifacts -name "*.zip" -exec cp {} release/ \;

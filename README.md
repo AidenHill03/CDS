@@ -14,9 +14,18 @@ non-obvious decisions behind the numerics.
 
 Grab the build for your platform from the
 [latest release](https://github.com/AidenHill03/CDS/releases/latest).
-Each release ships three separately-built artifacts — `ProjectPhoenix-macOS.zip`,
-`ProjectPhoenix-Windows.zip`, `ProjectPhoenix-Linux.zip` — built and
-launch-tested on their own platform in CI, not cross-compiled.
+Each release ships four separately-built artifacts, each built and
+launch-tested on its own platform in CI, not cross-compiled:
+
+| Zip | For |
+|---|---|
+| `ProjectPhoenix-macOS.zip` | Macs with Apple Silicon (M1 and later) |
+| `ProjectPhoenix-macOS-Intel.zip` | Intel Macs |
+| `ProjectPhoenix-Windows.zip` | Windows (64-bit) |
+| `ProjectPhoenix-Linux.zip` | Linux (x86-64) |
+
+Not sure which Mac you have? Apple menu ▸ About This Mac: "Chip: Apple M…"
+is Apple Silicon, "Processor: … Intel …" is Intel.
 
 ### macOS: unsigned build, right-click → Open
 
@@ -105,5 +114,5 @@ packaged artifact must pass a launch self-test (a real window actually
 comes up under that platform's real display plugin) before it's uploaded
 — a bundle that builds but doesn't open is a failed CI run, not a warning.
 
-Tagging a commit `vX.Y.Z` publishes that run's three artifacts as a
+Tagging a commit `vX.Y.Z` publishes that run's four artifacts as a
 GitHub Release.
