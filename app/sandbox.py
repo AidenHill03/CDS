@@ -71,7 +71,7 @@ from app.orbit_tracker import OrbitTracker
 from app.pane import Pane
 from app.render_cache import RenderCache
 from app.session import (DEFAULT_PARAMETER_VIEW_CENTER, DEFAULT_PARAMETER_VIEW_SCALE,
-                         LYAPUNOV_MODES, PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES, RENDER_MODES,
+                         L_MODES, LYAPUNOV_MODES, PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES, RENDER_MODES,
                          TARGETS_MODES,
                          Session, render_map)
 from app.settings import (DEFAULT_PARAMETER_STRATEGY, Settings, family_meta_path_for,
@@ -161,11 +161,17 @@ MODE_LABELS: dict[str, tuple[str, str]] = {
                                        "elsewhere (Rendering ▸ Lyapunov)"),
     "lyapunov": ("Lyapunov", "Lyapunov exponent χ of each starting point z's orbit: exact on "
                              "attracting cycles, finite-time elsewhere (Rendering ▸ Lyapunov)"),
+    "parameter_lyapunov_exponent": ("L(a)", "L(a): the Lyapunov exponent of the measure of maximal "
+                                            "entropy, for each parameter a -- exact for a polynomial, "
+                                            "estimated along random backward orbits otherwise"),
+    "parameter_bifurcation": ("Bifurcation", "The bifurcation measure (1/2π)ΔL(a), log scale, with "
+                                             "its total mass in the view"),
 }
 # The newest modes sit behind a "More ▾" at the end of each control, until
 # the design session settles the long control properly.
 PARAMETER_MODE_PRIMARY = ["parameter", "parameter_greens", "parameter_basin", "parameter_period"]
-PARAMETER_MODE_MORE = ["parameter_targets", "parameter_lyapunov"]
+PARAMETER_MODE_MORE = ["parameter_targets", "parameter_lyapunov", "parameter_lyapunov_exponent",
+                       "parameter_bifurcation"]
 PARAMETER_MODE_ORDER = PARAMETER_MODE_PRIMARY + PARAMETER_MODE_MORE
 
 # How the header names a non-default parameter strategy.
@@ -181,11 +187,25 @@ STRATEGY_TOOLTIPS = {
 
 
 def strategy_header_text(mode: str, strategy: str, critical_index: int,
-                         lyapunov_strategy: str = "max") -> tuple[str, str]:
+                         lyapunov_strategy: str = "max", l_estimated_samples: int | None = None
+                         ) -> tuple[str, str]:
     """(text, tooltip) for a plane header: "Escape · per-critical #1" when
     `mode` uses the parameter strategy and it is not the default, else
     ("", "") -- the strategy is never a hidden setting. The Lyapunov plane
-    has its own (max, the default, | min | per-critical)."""
+    has its own (max, the default, | min | per-critical). L(a) and the
+    bifurcation measure always say how L was obtained: "exact", or
+    "estimated, M samples" (l_estimated_samples, None for a polynomial)."""
+    if mode in L_MODES:
+        how = ("exact" if l_estimated_samples is None
+               else f"estimated, M = {l_estimated_samples}")
+        tip = ("L(a) = log d + Σ G(cⱼ) over the critical points (exact for a polynomial)"
+               if l_estimated_samples is None else
+               "L(a) estimated as the mean of log f# along a random backward orbit, the same "
+               "random stream at every pixel (Rendering ▸ L(a) and bifurcation)" +
+               ("" if mode != "parameter_bifurcation" else
+                ". The Laplacian amplifies the estimate's noise: neighbouring pixels share it only "
+                "when they are close in a (about 1e-3 for z² + a/z²), so zoom in or raise M"))
+        return f"{MODE_LABELS[mode][0]} · {how}", tip
     if mode == "parameter_lyapunov":
         if lyapunov_strategy == "max":
             return "", ""
@@ -1243,6 +1263,10 @@ def array_to_qimage(payload, mode: str, settings: Settings,
     stacked (labels, smooth, period), coloured by `targets`' rows
     (color_targets) -- which is why `targets` is an argument here at all.
     """
+    if mode == "parameter_lyapunov_exponent":
+        return _rgb_to_qimage(lyapunov.color_L(np.flipud(payload[0]), settings.color_palette))
+    if mode == "parameter_bifurcation":
+        return _rgb_to_qimage(lyapunov.color_bifurcation(np.flipud(payload[3]), settings.color_palette))
     if mode in LYAPUNOV_MODES:
         # Stacked (chi, kind, period, critical); coloured from chi alone,
         # diverging about 0 and clamped at ±L -- display-time, like every
@@ -1367,7 +1391,8 @@ class RenderTask:
                 potential: str = "pragmatic",
                 strategy: str = "slowest", critical_index: int = 0,
                 targets: TargetsConfig | None = None,
-                lyapunov_config: "lyapunov.LyapunovConfig | None" = None):
+                lyapunov_config: "lyapunov.LyapunovConfig | None" = None,
+                l_exponent_config: "lyapunov.LExponentConfig | None" = None):
         self.request_id = request_id
         self.rational_map = rational_map
         self.param = param
@@ -1394,6 +1419,7 @@ class RenderTask:
         # own while this runs.
         self.targets = targets.copy() if targets is not None else None
         self.lyapunov = lyapunov_config   # frozen: safe to share across threads
+        self.l_exponent = l_exponent_config
         self.signals = RenderSignals()
 
     def run(self) -> None:
@@ -1419,7 +1445,7 @@ class RenderTask:
             preview_array = render_map(self.rational_map, self.param, preview_buffer_viewport,
                                        self.settings, self.mode, self.cancel, self.cache,
                                        self.potential, self.strategy, self.critical_index,
-                                       self.targets, self.lyapunov)
+                                       self.targets, self.lyapunov, self.l_exponent)
             if self.cancel.is_cancelled:
                 return
             self.signals.partial_ready.emit(self.request_id, preview_array, preview_buffer_viewport)
@@ -1428,7 +1454,7 @@ class RenderTask:
             full_array = render_map(self.rational_map, self.param, full_buffer_viewport,
                                     self.settings, self.mode, self.cancel, self.cache,
                                     self.potential, self.strategy, self.critical_index,
-                                    self.targets, self.lyapunov)
+                                    self.targets, self.lyapunov, self.l_exponent)
             if self.cancel.is_cancelled:
                 return
             self.signals.full_ready.emit(self.request_id, full_array, full_buffer_viewport)
@@ -1879,7 +1905,7 @@ class ImageView(QWidget):
         # array_to_qimage's own docstrings, distinguished the SAME way
         # there: ndim, not a second flag threaded through).
         stacked = (mode in ("basin", "parameter_basin", "parameter_period", "julia", "parameter",
-                            *TARGETS_MODES, *LYAPUNOV_MODES) or
+                            *TARGETS_MODES, *LYAPUNOV_MODES, *L_MODES) or
                   (mode in ("greens", "parameter_greens") and payload.ndim == 3))
         if stacked:
             height, width = payload[0].shape
@@ -1907,6 +1933,8 @@ class ImageView(QWidget):
         if mode in TARGETS_MODES:
             return describe_pixel(payload[0][raw_row, col], payload[2][raw_row, col],
                                   self.session.targets)
+        if mode in L_MODES:
+            return lyapunov.describe_L_pixel(mode, payload, raw_row, col)
         if mode in LYAPUNOV_MODES:
             return lyapunov.describe_pixel(payload[0][raw_row, col], payload[1][raw_row, col],
                                            payload[2][raw_row, col],
@@ -2138,6 +2166,16 @@ class ImageView(QWidget):
         scale = self.pane.viewport.scale
         return ref / scale if ref and scale > 0 else 1.0
 
+    def bifurcation_mass(self) -> float | None:
+        """The bifurcation measure's total mass in the CURRENT view (the
+        buffer is overscanned: only its visible part counts), or None off
+        a bifurcation image."""
+        if (self._buffer_mode != "parameter_bifurcation" or self._buffer_payload is None
+                or self._buffer_viewport is None or self.pane.render_mode != "parameter_bifurcation"):
+            return None
+        vp = self.pane.viewport
+        return lyapunov.mass_in_view(self._buffer_payload[3], self._buffer_viewport, vp.center, vp.scale)
+
     def readout_chips(self) -> list[tuple[str, str]]:
         """(accent label, value) pairs for the chips painted at the image's
         bottom-left: `a` and the zoom on the parameter plane; z0, the step
@@ -2145,7 +2183,11 @@ class ImageView(QWidget):
         if self.pane.render_mode in PARAMETER_PLANE_MODES:
             zoom = self.zoom_factor()
             zoom_text = f"×{zoom:.2f}" if zoom < 100 else f"×{zoom:.3g}"
-            return [("a", format_readout_complex(self.session.param)), ("", zoom_text)]
+            chips = [("a", format_readout_complex(self.session.param)), ("", zoom_text)]
+            mass = self.bifurcation_mass()
+            if mass is not None:
+                chips.append(("μ", f"mass {mass:.4f} in view"))
+            return chips
         state = self.orbit_tracker.state
         if state is None:
             return []
@@ -3011,7 +3053,8 @@ def compose_export_image(rational_map: cdx.RationalMap, param: complex, viewport
                        strategy=color_settings.parameter_strategy,
                        critical_index=color_settings.parameter_critical_index,
                        targets=targets,
-                       lyapunov=lyapunov.LyapunovConfig.from_settings(color_settings))
+                       lyapunov=lyapunov.LyapunovConfig.from_settings(color_settings),
+                       l_exponent=lyapunov.LExponentConfig.from_settings(color_settings))
     image = array_to_qimage(array, render_mode, color_settings, render_settings.max_iter, targets)
     painter = QPainter(image)
     paint_overlays(painter, export_viewport, resolution, resolution, render_mode,
@@ -4536,7 +4579,10 @@ class SandboxWindow(QMainWindow):
             settings = self.session.settings
             frame.set_strategy_text(*strategy_header_text(
                 pane.render_mode, settings.parameter_strategy,
-                settings.parameter_critical_index, settings.lyapunov_strategy))
+                settings.parameter_critical_index, settings.lyapunov_strategy,
+                None if pane.render_mode not in L_MODES
+                or cdx.polynomial_escape_certified(self.session.map)
+                else settings.lyapunov_L_samples))
         self._equalize_footers()
         self._sync_targets_editor()
 
@@ -5498,7 +5544,8 @@ class SandboxWindow(QMainWindow):
                           self.session.settings.parameter_strategy,
                           self.session.settings.parameter_critical_index,
                           self.session.targets,
-                          lyapunov.LyapunovConfig.from_settings(self.session.settings))
+                          lyapunov.LyapunovConfig.from_settings(self.session.settings),
+                          lyapunov.LExponentConfig.from_settings(self.session.settings))
         self.render_start_count += 1
         # Bound methods, not lambdas: PySide resolves `self` (this window,
         # a QObject on the GUI thread) as the receiver and correctly

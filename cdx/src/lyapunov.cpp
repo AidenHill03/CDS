@@ -1,6 +1,10 @@
 // lyapunov.cpp -- see cdx/lyapunov.hpp for the formulas and the chart scheme.
 #include "cdx/lyapunov.hpp"
 
+#include "cdx/analysis.hpp"
+#include "cdx/roots.hpp"
+
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -208,6 +212,143 @@ PixelLyapunov pixel_lyapunov(const CompiledMap& compiled, const InfinityStatus& 
         px.escaped = r.escaped;
     }
     return px;
+}
+
+// ---- L(f) -------------------------------------------------------------------
+LyapunovExponent polynomial_lyapunov_exponent(const RationalMap& map, Cplx a, int max_iter) {
+    LyapunovExponent out;
+    std::vector<Cplx> coeffs;
+    if (!map.polynomial_coefficients(a, coeffs)) return out;
+    while (!coeffs.empty() && coeffs.back() == Cplx(0.0, 0.0)) coeffs.pop_back();
+    const int d = static_cast<int>(coeffs.size()) - 1;
+    if (d < 2) return out;
+    const double offset = std::log(std::abs(coeffs.back())) / (d - 1);
+    const double dd = static_cast<double>(d);
+    const CompiledMap f = map.compile(a);
+    constexpr double kFar2 = 1e40;   // |z| > 1e20
+    // HOW FAR TO FOLLOW AN ORBIT. G(z_n) = d^n G(z), and G <= log+|z| + C on
+    // the plane, C = log(max(1, R)) + |offset| with R the certified escape
+    // radius. So an orbit still inside |z| < 1e20 after n steps has
+    // G(z) <= (46.1 + C) / d^n: below 1e-17 once n exceeds n_needed (~64
+    // for d = 2), and treating it as bounded (G = 0) changes nothing in
+    // double precision. Following every bounded orbit for max_iter steps
+    // (M's whole interior) cost 20x for nothing.
+    std::vector<Cplx> mono(coeffs);
+    const double R = polynomial_escape_radius(mono);
+    const double C = std::log(std::max(1.0, R)) + std::abs(offset);
+    const int n_needed = static_cast<int>(std::ceil(std::log((46.1 + C) / 1e-17) / std::log(dd))) + 1;
+    const int steps = std::min(max_iter, n_needed);
+    double sum = std::log(dd);
+    for (const Cplx& c : map.critical_points(a)) {
+        if (!std::isfinite(c.real()) || !std::isfinite(c.imag())) continue;   // infinity
+        double zr = c.real(), zi = c.imag();
+        for (int n = 1; n <= steps; ++n) {
+            f.step(zr, zi);
+            const double m2 = zr * zr + zi * zi;
+            if (!(m2 == m2)) break;
+            if (m2 > kFar2) {
+                sum += (0.5 * std::log(m2) + offset) / std::pow(dd, n);
+                break;
+            }
+        }
+    }
+    out.value = sum;
+    out.exact = true;
+    out.ok = true;
+    return out;
+}
+
+namespace {
+
+// splitmix64: a tiny, fully deterministic stream (identical on every
+// platform and compiler, unlike std's distributions).
+inline std::uint64_t splitmix64(std::uint64_t& x) {
+    std::uint64_t z = (x += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+}  // namespace
+
+LyapunovExponent estimate_lyapunov_exponent(const RationalMap& map, Cplx a, int samples, int burn_in,
+                                            std::uint64_t seed, Cplx w0) {
+    LyapunovExponent out;
+    std::vector<Cplx> N, D;
+    map.fraction(a, N, D);
+    const SphereFraction f = SphereFraction::from_coefficients(N, D);
+    const int d = f.d;
+    if (d < 2 || samples < 1) return out;
+    N.resize(static_cast<std::size_t>(d) + 1, Cplx(0.0, 0.0));
+    D.resize(static_cast<std::size_t>(d) + 1, Cplx(0.0, 0.0));
+
+    // A DEGENERATE PARAMETER: N and D share a root (Kim's (z^2+a)/(z^2-1) at
+    // a = -1 is the constant 1). The degree drops there, the d pre-images
+    // are no longer f's, and L is not the family's -- report undefined
+    // rather than log 1e-300. Measure zero, but grids land on it (a = -1).
+    {
+        double scale = 0.0;
+        for (const Cplx& c : N) scale = std::max(scale, std::abs(c));
+        for (const Cplx& p : roots(Polynomial{D})) {
+            Cplx v(0.0, 0.0);
+            double mag = 0.0, pk = 1.0;
+            for (std::size_t j = N.size(); j-- > 0;) v = v * p + N[j];
+            for (std::size_t j = 0; j < N.size(); ++j) { mag += std::abs(N[j]) * pk; pk *= std::abs(p); }
+            if (std::abs(v) <= 1e-10 * std::max(mag, scale)) return out;   // ok = false
+        }
+    }
+
+    constexpr int kBatches = 20;
+    std::vector<double> batch(kBatches, 0.0);
+    std::vector<int> batch_n(kBatches, 0);
+    Polynomial q;
+    q.coeffs.resize(static_cast<std::size_t>(d) + 1);
+    std::uint64_t state = seed;
+    ChartPoint w = chart_point(w0);
+    double sum = 0.0;
+    const int total = burn_in + samples;
+    for (int k = 0; k < total; ++k) {
+        // Pre-images of w: N(z) - w D(z) = 0, or (|w| > 1, chart x = 1/w)
+        // x N(z) - D(z) = 0 -- bounded coefficients either way; w = inf is
+        // x = 0, the poles.
+        const Cplx x(w.xr, w.xi);
+        for (int j = 0; j <= d; ++j)
+            q.coeffs[static_cast<std::size_t>(j)] = w.recip ? x * N[j] - D[j] : N[j] - x * D[j];
+        std::vector<Cplx> rs = roots(q);
+        std::sort(rs.begin(), rs.end(), [](const Cplx& u, const Cplx& v) {
+            return u.real() != v.real() ? u.real() < v.real() : u.imag() < v.imag();
+        });
+        // The remaining d - deg pre-images are infinity.
+        const int pick = static_cast<int>((splitmix64(state) >> 11) * (1.0 / 9007199254740992.0) * d);
+        ChartPoint z = pick < static_cast<int>(rs.size()) ? chart_point(rs[static_cast<std::size_t>(pick)])
+                                                          : chart_point(Cplx(std::numeric_limits<double>::infinity(), 0.0));
+        if (!(std::isfinite(z.xr) && std::isfinite(z.xi))) return out;   // degenerate
+        if (k >= burn_in) {
+            ChartPoint probe = z;
+            double t;
+            sphere_step(f, probe, LyapunovMetric::Spherical, t);
+            if (t < kLyapunovLogClamp) t = kLyapunovLogClamp;
+            sum += t;
+            const int b = static_cast<int>((static_cast<long long>(k - burn_in) * kBatches) / samples);
+            batch[static_cast<std::size_t>(b)] += t;
+            ++batch_n[static_cast<std::size_t>(b)];
+        }
+        w = z;
+    }
+    out.value = sum / samples;
+    double mean = 0.0, var = 0.0;
+    int used = 0;
+    for (int b = 0; b < kBatches; ++b)
+        if (batch_n[b] > 0) { batch[b] /= batch_n[b]; mean += batch[b]; ++used; }
+    if (used > 1) {
+        mean /= used;
+        for (int b = 0; b < kBatches; ++b)
+            if (batch_n[b] > 0) var += (batch[b] - mean) * (batch[b] - mean);
+        out.std_error = std::sqrt(var / (used - 1) / used);
+    }
+    out.samples = samples;
+    out.ok = true;
+    return out;
 }
 
 }  // namespace cdx

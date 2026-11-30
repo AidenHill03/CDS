@@ -921,6 +921,18 @@ public:
                                              int critical_index = 0,
                                              const std::atomic<bool>* cancel = nullptr) const;
 
+    // L(a) per pixel (cdx/lyapunov.hpp): the Lyapunov exponent of the
+    // measure of maximal entropy of f_a. Certified polynomials: exact
+    // (polynomial_lyapunov_exponent, each critical orbit followed for
+    // max(settings().max_iter, 10000) steps); everything else: estimated
+    // (estimate_lyapunov_exponent) with `samples` and THE SAME seed at
+    // every pixel, so neighbouring pixels share their noise. `std_error`
+    // (optional) gets each pixel's standard error (0 where exact); `exact`
+    // (optional) 1 where the exact formula was used. NaN where undefined.
+    Image render_parameter_lyapunov_exponent(int samples = 2000, std::uint64_t seed = 0x5eed1a9u,
+                                             Image* std_error = nullptr, Image* exact = nullptr,
+                                             const std::atomic<bool>* cancel = nullptr) const;
+
     // Deepest zoom the double-precision grid can still resolve: below this
     // half-width, neighbouring pixels round to the same double and the image
     // degenerates. Beating it requires extended precision or perturbation

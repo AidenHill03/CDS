@@ -211,7 +211,7 @@ def main() -> None:
     check(left.mode_control.labels() == ["Escape", "Green's", "Cycles", "Period"]
           and right.mode_control.labels() == ["Escape", "Basins", "Green's"],
           "the visible segments: the older modes")
-    check(left.mode_control.overflow_items() == ["parameter_targets", "parameter_lyapunov"]
+    check(left.mode_control.overflow_items()[:2] == ["parameter_targets", "parameter_lyapunov"]
           and right.mode_control.overflow_items() == ["targets", "lyapunov"]
           and [b.text() for b in left.mode_control.more_buttons()] == ["More ▾"],
           "Targets and Lyapunov sit behind 'More ▾' in each plane")
@@ -251,7 +251,91 @@ def main() -> None:
     check(more.text() == "More ▾" and not more.isChecked() and window.pane.render_mode == "parameter",
           "back to Escape: the button reads 'More ▾' again")
     wait_for(app, settled)
+
+    print("\nL(a) and the bifurcation measure in the window (Part 3):")
+    check(left.mode_control.overflow_items()[2:] == ["parameter_lyapunov_exponent", "parameter_bifurcation"],
+          "L(a) and Bifurcation are in the parameter plane's More ▾")
+    left.mode_control.trigger("parameter_lyapunov_exponent")
+    check(left.strategy_text() == "L(a) · exact", f"the header says L(a) is exact: {left.strategy_text()!r}")
+    check(wait_for(app, settled), "L(a) renders")
+    left.mode_control.trigger("parameter_bifurcation")
+    check(wait_for(app, settled), "the bifurcation measure renders")
+    chips = dict((k, v) for k, v in window.image_view.readout_chips() if k)
+    mass = window.image_view.bifurcation_mass()
+    check(mass is not None and chips.get("μ") == f"mass {mass:.4f} in view" and 0.3 < mass <= 0.52,
+          f"a chip reads the mass in the view ({chips.get('μ')!r}; the default view holds most of M)")
+    check(window.facts_panel.L_text().endswith("· exact"), f"Facts: L(a) = {window.facts_panel.L_text()!r}")
     window.close()
+
+    # ---- Part 3 without the window ---------------------------------------------------
+    from app.session import render_map
+    from app.render_cache import RenderCache
+    print("\nL(a) = log 2 + G_a(0) outside M, against the Green's mode:")
+    # The parameter Green's mode iterates the critical point 0, so it IS
+    # G_a(0) = ½ G_M(a). At its default escape radius it is truncated
+    # (~1e-3 / 2^n); at R = 1e8 that error is below double precision.
+    vp = cdx.Viewport(complex(-0.5, 0), 1.5, 128)
+    rs_far = cdx.RenderSettings(2000, 1e8, 1e-6, 0)
+    Lp = render_map(mb, 0j, vp, rs_far, "parameter_lyapunov_exponent")
+    g = render_map(mb, 0j, vp, rs_far, "parameter_greens")
+    out = g > 0
+    err = float(np.max(np.abs(Lp[0][out] - math.log(2) - g[out])))
+    check(out.sum() > 5000 and err < 1e-9 and bool(np.all(Lp[2] == 1)),
+          f"exact at every pixel, and L − log 2 = Green's mode to 1e-9 outside M ({err:.1e})")
+    check(bool(np.all(Lp[0][~out] == math.log(2))), "inside M (G = 0): L = log 2 exactly")
+
+    print("\nBifurcation measure of z² + a over [−4, 4]²:")
+    vp4 = cdx.Viewport(0j, 4.0, 256)
+    cache = RenderCache(1 << 28)
+    before = session_module.RENDER_COMPUTE_COUNT
+    bif = render_map(mb, 0j, vp4, RS, "parameter_bifurcation", cache=cache)
+    render_map(mb, 0j, vp4, RS, "parameter_lyapunov_exponent", cache=cache)
+    check(session_module.RENDER_COMPUTE_COUNT == before + 2,
+          "the bifurcation mode reuses the L(a) render (switching between them is a cache hit)")
+    dens = bif[3]
+    mass = L.mass_in_view(dens, vp4, 0j, 4.0)
+    check(abs(mass - 0.5) < 0.02, f"total mass in a view of radius 4: {mass:.4f} (½ ± 0.02)")
+    # ∂M, filaments included (no pixel-level mask sees those): the Koebe lower
+    # bound dist(a, M) >= sinh G / (2 e^G |∇G|), G = G_M = 2(L − log 2).
+    h = L.pixel_spacing(vp4)
+    G = 2 * (bif[0] - math.log(2))
+    gy, gx = np.gradient(G, h)
+    with np.errstate(all="ignore"):
+        dist = np.where(G > 0, np.sinh(G) / (2 * np.exp(G) * np.hypot(gx, gy)), 0.0)
+    top = float(np.nanmax(dens))
+    ratio = {k: float(np.nanmax(np.abs(dens[dist > k * h])) / top) for k in (2, 6)}
+    print(f"    outside M, max density / max: {ratio[2]:.1e} beyond 2 px of ∂M, {ratio[6]:.1e} beyond 6 px")
+    check(ratio[6] < 1e-3,
+          "density outside M is below 1e-3 of its maximum away from ∂M (6 px: the 5-point Laplacian's "
+          "error near ∂M is a fixed fraction per pixel of distance, ~4e-3 at 2 px at any resolution)")
+
+    # Cubic z³ − 3z + a: two critical points ±1 with critical values ∓2 + a, so
+    # G(±1) = G(∓2 + a)/3 ≈ (1/3) log|a| and L ≈ log 3 + (2/3) log|a|: total mass 2/3.
+    cubic3 = cdx.RationalMap.from_expression("z^3-3*z+a", "a", {})
+    vpc = cdx.Viewport(0j, 5.5, 256)
+    bc = render_map(cubic3, 0j, vpc, RS, "parameter_bifurcation")
+    mc = L.mass_in_view(bc[3], vpc, 0j, 5.5)
+    check(abs(mc - 2 / 3) < 0.02, f"z³ − 3z + a (two critical points): total mass {mc:.4f} (⅔ ± 0.02)")
+
+    print("\nRational families (estimated):")
+    kim = cdx.RationalMap.from_expression("(z^2+a)/(z^2-1)", "a", {})
+    cfg_l = L.LExponentConfig(samples=400, rational_divisor=8)
+    pk = render_map(kim, 0j, cdx.Viewport(0j, 2.0, 200), RS, "parameter_lyapunov_exponent", l_exponent=cfg_l)
+    check(pk.shape == (3, 25, 25) and bool(np.all(pk[2] == 0))
+          and bool(np.all(pk[1][~np.isnan(pk[0])] > 0)),
+          "1/8 of the resolution (25² for a 200² view), estimated, with standard errors")
+    defined = ~np.isnan(pk[0])
+    check(int((~defined).sum()) == 1 and bool(np.isnan(pk[0][12, 6])),
+          "undefined only at a = −1, where Kim's map is the constant 1")
+    check(bool(np.all(pk[0][defined] >= 0.5 * math.log(2) - 3 * pk[1][defined])),
+          "L ≥ ½ log d at every other pixel (within 3 se)")
+    rest = cdx.estimate_lyapunov_exponent(mb, 0.5 + 0.5j, samples=200000)
+    exact = cdx.polynomial_lyapunov_exponent(mb, 0.5 + 0.5j)
+    check(abs(rest.value - exact.value) < 3 * rest.std_error,
+          f"the estimator on a polynomial is within 3 se of the exact value "
+          f"({rest.value:.4f} ± {rest.std_error:.4f} vs {exact.value:.4f})")
+    check(L.L_text(cdx.estimate_lyapunov_exponent(kim, 0.3, samples=2000)).endswith("· estimated, M = 2000"),
+          "the label says 'estimated, M = 2000'")
 
 
 if __name__ == "__main__":

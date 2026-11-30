@@ -1177,6 +1177,21 @@ PYBIND11_MODULE(cdx, m) {
              "'per_critical' (critical_index, clamped). critical: the label the value "
              "came from, -1 where there is none.")
 
+        .def("render_parameter_lyapunov_exponent",
+             [](const Renderer& r, int samples, std::uint64_t seed, std::shared_ptr<CancelToken> cancel) {
+                 const std::atomic<bool>* cp = cancel ? cancel->ptr() : nullptr;
+                 Image se, ex, L;
+                 {
+                     py::gil_scoped_release release;
+                     L = r.render_parameter_lyapunov_exponent(samples, seed, &se, &ex, cp);
+                 }
+                 return py::make_tuple(image_to_numpy(std::move(L)), image_to_numpy(std::move(se)),
+                                       image_to_numpy(std::move(ex)));
+             },
+             py::arg("samples") = 2000, py::arg("seed") = 0x5eed1a9u, py::arg("cancel") = nullptr,
+             "L(a) per parameter pixel: (L, std_error, exact). Exact for a certified "
+             "polynomial, else the backward-orbit estimate with the same seed at every pixel.")
+
         .def("render_basin",
              [](const Renderer& r, const std::vector<Cycle>& cycles,
                 std::shared_ptr<CancelToken> cancel) {
@@ -1419,6 +1434,30 @@ PYBIND11_MODULE(cdx, m) {
           py::arg("n") = 1000, py::arg("metric") = "spherical",
           "Finite-time Lyapunov exponent of z0's orbit: the mean of log f#(z_k) "
           "(spherical) or log|f'(z_k)| (euclidean) over k = burn_in .. n-1.");
+    py::class_<LyapunovExponent>(m, "LyapunovExponent")
+        .def_readonly("value", &LyapunovExponent::value)
+        .def_readonly("std_error", &LyapunovExponent::std_error)
+        .def_readonly("samples", &LyapunovExponent::samples)
+        .def_readonly("exact", &LyapunovExponent::exact)
+        .def_readonly("ok", &LyapunovExponent::ok);
+    m.def("polynomial_lyapunov_exponent",
+          [](const RationalMap& map, Cplx a, int max_iter) {
+              py::gil_scoped_release release;
+              return polynomial_lyapunov_exponent(map, a, max_iter);
+          },
+          py::arg("map"), py::arg("a"), py::arg("max_iter") = 10000,
+          "L(f) = log d + sum over finite critical points (with multiplicity) of "
+          "G_f(c), exactly; .ok is False when f is not a polynomial at a.");
+    m.def("estimate_lyapunov_exponent",
+          [](const RationalMap& map, Cplx a, int samples, int burn_in, std::uint64_t seed, Cplx w0) {
+              py::gil_scoped_release release;
+              return estimate_lyapunov_exponent(map, a, samples, burn_in, seed, w0);
+          },
+          py::arg("map"), py::arg("a"), py::arg("samples") = 2000, py::arg("burn_in") = 50,
+          py::arg("seed") = 0x5eed1a9u,
+          py::arg("w0") = Cplx(0.3141592653589793, 0.2718281828459045),
+          "L(f) estimated as the mean of log f# along a random backward orbit "
+          "(the same random stream for the same seed); .std_error by batch means.");
     m.def("spherical_derivative",
           [](const RationalMap& map, Cplx a, Cplx z) {
               const SphereFraction f = SphereFraction::from_map(map, a);

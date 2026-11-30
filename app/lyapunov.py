@@ -175,3 +175,124 @@ def color_lyapunov(chi: np.ndarray, clamp: float = 2.0, colormap: str = "dusk") 
     rgb = np.stack([np.interp(t, ts, cols[:, k]) for k in range(3)], axis=-1)
     rgb[nan] = UNDEFINED_RGB
     return np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+
+
+# ==== L(a): the Lyapunov exponent of the maximal-entropy measure (Part 3) ============
+# L(f) = integral of log f# d(mu_f); its Laplacian in a is the bifurcation
+# measure mu_bif = (1/2pi) Delta L. Polynomials: exact (log d + the critical
+# points' Green's function, cdx.polynomial_lyapunov_exponent); rational
+# maps: estimated along a random backward orbit (cdx.estimate_lyapunov_
+# exponent), with the SAME random stream at every pixel of a render.
+L_MODES = ("parameter_lyapunov_exponent", "parameter_bifurcation")
+L_BURN_IN = 50
+
+
+@dataclass(frozen=True)
+class LExponentConfig:
+    """What an L(a) / bifurcation render computes (the cache key's part):
+    the estimator's samples M, and the resolution divisor for an estimated
+    (rational) family -- each pixel there is M backward steps, each a root
+    solve, so it renders 1/divisor of the pixels per side, scaled up."""
+    samples: int = 2000
+    rational_divisor: int = 16
+
+    @classmethod
+    def from_settings(cls, settings) -> "LExponentConfig":
+        return cls(settings.lyapunov_L_samples, settings.lyapunov_L_rational_divisor)
+
+    def key(self) -> tuple:
+        return (self.samples, self.rational_divisor)
+
+
+def lyapunov_exponent(rational_map: cdx.RationalMap, a: complex, samples: int = 2000):
+    """L(f_a): exact for a polynomial at a, else the estimate (cdx.LyapunovExponent)."""
+    if cdx.polynomial_escape_certified(rational_map):
+        exact = cdx.polynomial_lyapunov_exponent(rational_map, a)
+        if exact.ok:
+            return exact
+    return cdx.estimate_lyapunov_exponent(rational_map, a, samples, L_BURN_IN)
+
+
+def L_text(L) -> str:
+    """'0.7336 · exact' or '1.2157 ± 0.0018 · estimated, M = 2000'."""
+    if not L.ok or not math.isfinite(L.value):
+        return "undefined"
+    v = f"{L.value:.4f}".replace("-", "−")
+    if L.exact:
+        return f"{v} · exact"
+    return f"{v} ± {L.std_error:.4f} · estimated, M = {L.samples}"
+
+
+def bifurcation_density(L: np.ndarray, h: float) -> np.ndarray:
+    """(1/2pi) of the 5-point Laplacian of L on a grid of spacing h: the
+    bifurcation measure's density per unit area. NaN on the outer ring
+    (no neighbours) and wherever L is NaN. Summing density * h^2 over a
+    region is its mass (the interior sum telescopes to the boundary flux)."""
+    L = np.asarray(L, dtype=float)
+    out = np.full(L.shape, np.nan)
+    if L.shape[0] < 3 or L.shape[1] < 3 or not h > 0:
+        return out
+    lap = L[2:, 1:-1] + L[:-2, 1:-1] + L[1:-1, 2:] + L[1:-1, :-2] - 4.0 * L[1:-1, 1:-1]
+    out[1:-1, 1:-1] = lap / (2.0 * math.pi * h * h)
+    return out
+
+
+def pixel_spacing(viewport) -> float:
+    return 2.0 * viewport.scale / max(viewport.resolution - 1, 1)
+
+
+def mass_in_view(density: np.ndarray, buffer_viewport, view_center: complex, view_scale: float) -> float:
+    """The bifurcation mass inside the square view_center ± view_scale, from
+    a density image rendered over buffer_viewport (row 0 at the bottom)."""
+    res = density.shape[0]   # may be below buffer_viewport.resolution (an estimated family)
+    h = 2.0 * buffer_viewport.scale / max(res - 1, 1)
+    coords = buffer_viewport.center.real - buffer_viewport.scale + h * np.arange(res)
+    ycoords = buffer_viewport.center.imag - buffer_viewport.scale + h * np.arange(res)
+    cols = np.abs(coords - view_center.real) <= view_scale
+    rows = np.abs(ycoords - view_center.imag) <= view_scale
+    block = density[np.ix_(rows, cols)]
+    return float(np.nansum(block) * h * h)
+
+
+def color_L(L: np.ndarray, palette: str = "viridis") -> np.ndarray:
+    """L(a), sequential: the image's own finite range mapped onto the palette; NaN grey."""
+    from app.color import PALETTES, _apply_palette
+    L = np.asarray(L, dtype=float)
+    ok = np.isfinite(L)
+    if not ok.any():
+        return np.full(L.shape + (3,), UNDEFINED_RGB, dtype=np.uint8)
+    lo, hi = float(L[ok].min()), float(L[ok].max())
+    t = np.where(ok, (L - lo) / (hi - lo) if hi > lo else 0.0, 0.0)
+    return _apply_palette(t, ok, PALETTES.get(palette, PALETTES["viridis"]), UNDEFINED_RGB).astype(np.uint8)
+
+
+BIFURCATION_DECADES = 5.0   # the log colour scale spans this many decades below the maximum
+
+
+def color_bifurcation(density: np.ndarray, palette: str = "viridis") -> np.ndarray:
+    """log10 of the density over BIFURCATION_DECADES below its maximum; zero,
+    negative (discretisation/estimator noise) and the NaN rim at the bottom."""
+    from app.color import PALETTES, _apply_palette
+    d = np.asarray(density, dtype=float)
+    pos = np.isfinite(d) & (d > 0)
+    t = np.zeros(d.shape)
+    if pos.any():
+        top = math.log10(float(d[pos].max()))
+        with np.errstate(divide="ignore"):
+            t = np.where(pos, np.clip((np.log10(np.where(pos, d, 1.0)) - top) / BIFURCATION_DECADES + 1.0,
+                                      0.0, 1.0), 0.0)
+    return _apply_palette(t, np.ones(d.shape, dtype=bool),
+                          PALETTES.get(palette, PALETTES["viridis"]), UNDEFINED_RGB).astype(np.uint8)
+
+
+def describe_L_pixel(mode: str, payload, row: int, col: int) -> str:
+    """The cursor readout's sampled field in the L(a) / bifurcation modes.
+    Payload: stacked (L, std_error, exact[, density])."""
+    L, se, exact = payload[0][row, col], payload[1][row, col], payload[2][row, col]
+    if not math.isfinite(L):
+        return "L undefined"
+    text = f"L = {L:.4f}" + (" (exact)" if exact else f" ± {se:.4f} (estimated)")
+    if mode == "parameter_bifurcation":
+        d = payload[3][row, col]
+        text = (f"μ_bif density = {d:.3g} · " if math.isfinite(d) else "") + text
+    return text

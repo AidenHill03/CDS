@@ -2620,4 +2620,31 @@ LyapunovImages Renderer::render_parameter_lyapunov(const LyapunovOptions& opts, 
     return out;
 }
 
+Image Renderer::render_parameter_lyapunov_exponent(int samples, std::uint64_t seed, Image* std_error,
+                                                   Image* exact, const std::atomic<bool>* cancel) const {
+    const int res = view_.resolution;
+    Image out(res, res), se(res, res), ex(res, res);
+    std::fill(out.data.begin(), out.data.end(), std::numeric_limits<double>::quiet_NaN());
+    std::optional<RationalMap> synthesized;
+    const RationalMap* rmap = map_.family() == Family::Composed ? nullptr : orbit_map(map_, synthesized);
+    if (rmap) {
+        const bool poly = map_.escape_certified();
+        const int max_iter = std::max(settings_.max_iter, 10000);
+        parallel_columns([&](int col) {
+            for (int row = 0; row < res; ++row) {
+                const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
+                const LyapunovExponent L = poly ? polynomial_lyapunov_exponent(*rmap, p, max_iter)
+                                                : estimate_lyapunov_exponent(*rmap, p, samples, 50, seed);
+                if (!L.ok) continue;
+                out.at(col, row) = L.value;
+                se.at(col, row) = L.std_error;
+                ex.at(col, row) = L.exact ? 1.0 : 0.0;
+            }
+        }, cancel);
+    }
+    if (std_error) *std_error = std::move(se);
+    if (exact) *exact = std::move(ex);
+    return out;
+}
+
 }  // namespace cdx

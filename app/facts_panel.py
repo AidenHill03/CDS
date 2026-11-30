@@ -291,14 +291,16 @@ class FactsPanel(QWidget):
         self._degree_label = QLabel()
         self._free_summary = QLabel()
         self._cycles_summary = QLabel()
-        for label in (self._degree_label, self._free_summary, self._cycles_summary):
+        self._L_summary = QLabel()
+        for label in (self._degree_label, self._free_summary, self._cycles_summary, self._L_summary):
             label.setProperty("mono", True)
             label.setWordWrap(True)
             label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         for caption, value in (("Degree", self._degree_label),
                                ("Free critical points", self._free_summary),
-                               ("Attractors", self._cycles_summary)):
+                               ("Attractors", self._cycles_summary),
+                               ("L(a)", self._L_summary)):
             name = QLabel(caption)
             name.setProperty("role", "muted")
             summary.addRow(name, value)
@@ -547,10 +549,30 @@ class FactsPanel(QWidget):
                 f"Riemann-Hurwitz MISMATCH: {actual} critical points counted, expected "
                 f"2d-2 = {expected} -- critical_points() is incomplete for this map")
 
+        self._render_L()
         self._fill_critical_table()
         self._fill_fixed_table()
         self._fill_cycle_table()
         self._fill_pole_table()
+
+    def _render_L(self) -> None:
+        """L(a), the Lyapunov exponent of the measure of maximal entropy:
+        exact for a polynomial, else estimated (± its standard error)."""
+        from app.lyapunov import L_text, lyapunov_exponent
+        samples = getattr(self.session.settings, "lyapunov_L_samples", 2000)
+        try:
+            L = lyapunov_exponent(self.session.map, self.session.param, samples)
+            text = L_text(L)
+        except Exception:   # a degenerate map: say so rather than fail the panel
+            text = "undefined"
+        self._L_summary.setText(text)
+        self._L_summary.setToolTip(
+            "Lyapunov exponent of the measure of maximal entropy, ∫ log f# dμ. Polynomials: "
+            "log d + Σ G(cⱼ) over the critical points, exactly. Rational maps: the mean of "
+            "log f# along a random backward orbit (Rendering ▸ L(a) and bifurcation: M).")
+
+    def L_text(self) -> str:
+        return self._L_summary.text()
 
     def _fill_critical_table(self) -> None:
         table = self._critical_table

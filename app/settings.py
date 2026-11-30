@@ -122,6 +122,8 @@ DEFAULT_LYAPUNOV_CLAMP = 2.0
 # Mirrors app.lyapunov.COLORMAP_NAMES (kept literal here: settings imports nothing from app).
 LYAPUNOV_COLORMAP_CHOICES = ("dusk", "orchid")
 DEFAULT_LYAPUNOV_COLORMAP = "dusk"
+DEFAULT_LYAPUNOV_L_SAMPLES = 2000
+DEFAULT_LYAPUNOV_L_RATIONAL_DIVISOR = 16
 
 # Stage 4: arrow-key parameter-marker nudging (app.sandbox.ImageView.
 # keyPressEvent). Step is in SCREEN pixels, converted to a complex delta
@@ -238,6 +240,15 @@ FIELD_SPECS: dict[str, FieldSpec] = {
     "lyapunov_strategy": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_STRATEGY,
                                    "Lyapunov parameter plane: critical orbits",
                                    choices=LYAPUNOV_STRATEGY_CHOICES),
+    # L(a) / bifurcation measure (app/lyapunov.py): the backward-orbit
+    # estimator's samples M, and how much lower the resolution of an
+    # ESTIMATED (rational) family's render is -- M root solves per pixel;
+    # polynomials are exact and ignore both. A divisor, not a fixed size, so
+    # the quarter-resolution preview stays a quarter of the cost.
+    "lyapunov_L_samples": FieldSpec(int, 100, 1_000_000, DEFAULT_LYAPUNOV_L_SAMPLES,
+                                    "L(a) samples M (rational maps)"),
+    "lyapunov_L_rational_divisor": FieldSpec(int, 1, 256, DEFAULT_LYAPUNOV_L_RATIONAL_DIVISOR,
+                                             "L(a) resolution divisor (rational maps)"),
     "lyapunov_clamp": FieldSpec(float, 0.0, 1000.0, DEFAULT_LYAPUNOV_CLAMP,
                                 "Lyapunov colour range ±L", exclusive_minimum=True),
     "lyapunov_colormap": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_COLORMAP, "Lyapunov colour map",
@@ -285,6 +296,8 @@ class Settings:
     lyapunov_strategy: str = DEFAULT_LYAPUNOV_STRATEGY
     lyapunov_clamp: float = DEFAULT_LYAPUNOV_CLAMP
     lyapunov_colormap: str = DEFAULT_LYAPUNOV_COLORMAP
+    lyapunov_L_samples: int = DEFAULT_LYAPUNOV_L_SAMPLES
+    lyapunov_L_rational_divisor: int = DEFAULT_LYAPUNOV_L_RATIONAL_DIVISOR
 
     def sanitized(self) -> Settings:
         """A copy with every field individually validated, out-of-range or

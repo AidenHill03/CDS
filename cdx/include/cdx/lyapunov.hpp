@@ -38,6 +38,8 @@
 #include "cdx/critical_orbits.hpp"
 #include "cdx/rational.hpp"
 
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace cdx {
@@ -127,5 +129,49 @@ struct LyapunovOptions {
 PixelLyapunov pixel_lyapunov(const CompiledMap& compiled, const InfinityStatus& inf,
                              const SphereFraction& f, Cplx z0, const CriticalOrbitOptions& orbit_opts,
                              const LyapunovOptions& opts);
+
+// --- L(f): the Lyapunov exponent of the measure of maximal entropy ---------
+//
+// L(f) = integral of log f# d(mu_f). Continuous and plurisubharmonic in the
+// parameters; its Laplacian in one complex parameter is the bifurcation
+// measure, mu_bif = (1/2pi) Delta L (DeMarco).
+//
+// POLYNOMIALS, exactly (Przytycki; Manning): L(f) = log d + sum_j G_f(c_j)
+// over the finite critical points with multiplicity, G_f(z) = lim d^-n
+// log|f^n(z)|. G is the engine's escape-rate potential, (log|z_n| +
+// log|a_d|/(d-1)) / d^n at the first n with |z_n| > 1e20 -- the parameter
+// Green's mode's formula, carried out far enough that the truncation error
+// (O(1/|z_n|) / d^n) is below double precision. The log|a_d|/(d-1) term is
+// what makes the same formula hold for a non-monic map: conjugating by
+// z = lambda w with lambda^(d-1) = 1/a_d makes it monic, leaves L and the
+// critical values' potentials unchanged, and that is exactly the offset
+// G_f picks up. An orbit still inside |z| < 1e20 after enough steps that
+// its potential is provably below 1e-17 (~64 for d = 2; see the .cpp)
+// counts as bounded and contributes 0.
+struct LyapunovExponent {
+    double value = std::numeric_limits<double>::quiet_NaN();
+    double std_error = 0.0;     // 0 for the exact formula
+    int    samples = 0;         // the estimator's M; 0 for exact
+    bool   exact = false;
+    bool   ok = false;          // false: not a polynomial (exact), or a degenerate map
+};
+
+LyapunovExponent polynomial_lyapunov_exponent(const RationalMap& map, Cplx a, int max_iter = 10000);
+
+// ANY RATIONAL MAP, estimated: random backward orbits equidistribute to mu_f
+// (Lyubich; Freire-Lopes-Mane), so L is the mean of log f#(z_k) along one:
+// start at w0, and at each step pick one of the d pre-images (roots of
+// N(z) - w D(z), in the chart that keeps the coefficients bounded;
+// infinity when the degree drops) uniformly at random. The pre-images are
+// sorted by (Re, Im) before the pick and the random stream is the same for
+// every call with the same seed -- so neighbouring parameters take the
+// "same" branch choices and their noise is correlated, which is what lets a
+// Laplacian of L(a) be more than noise. Mean over `samples` steps after
+// `burn_in`; std_error by batch means (20 batches). A parameter where N and
+// D share a root (the degree drops: Kim's (z^2+a)/(z^2-1) at a = -1 is
+// constant) is not ok -- undefined, not log 0.
+LyapunovExponent estimate_lyapunov_exponent(const RationalMap& map, Cplx a, int samples = 2000,
+                                            int burn_in = 50, std::uint64_t seed = 0x5eed1a9u,
+                                            Cplx w0 = Cplx(0.3141592653589793, 0.2718281828459045));
 
 }  // namespace cdx

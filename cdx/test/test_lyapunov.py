@@ -22,7 +22,10 @@ Properties and hand-checked values, not golden images:
     degree 2), so an orbit through the pole 0 has chi = -inf -- finite
     terms, NaN-free, and correctly flagged rather than finite;
   * Euclidean escape: positive outside M (the classic pictures), while
-    the spherical value is -inf (infinity is superattracting).
+    the spherical value is -inf (infinity is superattracting);
+  * L(f) (Part 3): log 2 for z^2 and z^2 - 1; the exact polynomial formula
+    against the backward-orbit estimate to 3 significant digits on three
+    polynomials, one non-monic; L >= (1/2) log d on rational maps.
 
 Run from the repository root:
     PYTHONPATH=cdx/build python cdx/test/test_lyapunov.py
@@ -157,6 +160,41 @@ def main() -> None:
         check(False, "an unknown metric raises ValueError")
     except ValueError:
         check(True, "an unknown metric raises ValueError")
+
+    # ---- L(f), the exponent of the measure of maximal entropy (Part 3) ----------
+    print("\nL(f): exact for polynomials, estimated along backward orbits:")
+    L = cdx.polynomial_lyapunov_exponent(mb, 0)
+    check(L.ok and L.exact and abs(L.value - math.log(2)) < 1e-15, f"z²: L = log 2 ({L.value!r})")
+    check(abs(cdx.polynomial_lyapunov_exponent(mb, -1).value - math.log(2)) < 1e-15,
+          "z² − 1 (in M, critical orbit bounded): L = log 2")
+    check(not cdx.polynomial_lyapunov_exponent(rmap("(z^2+a)/(z^2-1)"), 0.3).ok,
+          "the exact formula refuses a map that is not a polynomial")
+    # 3a against 3b on three polynomials, one non-monic (3z³ + az + 1: the
+    # leading coefficient enters through G's offset log|a_d|/(d-1), which a
+    # monic conjugate shows is the right normalization). M = 10^6, so the
+    # estimate's standard error (~3e-4) is below the 3-digit tolerance.
+    for expr, a in [("z^2+a", 0.5 + 0.5j), ("z^3-3*z+a", 0.7 + 0.2j), ("3*z^3+a*z+1", 0.5 - 0.4j)]:
+        m = rmap(expr)
+        ex = cdx.polynomial_lyapunov_exponent(m, a).value
+        es = cdx.estimate_lyapunov_exponent(m, a, samples=1000000)
+        # 3 significant digits: within half a unit of the third digit.
+        sig3 = abs(es.value - ex) < 0.5 * 10.0 ** (math.floor(math.log10(abs(ex))) - 2)
+        check(sig3 and abs(es.value - ex) < 3 * es.std_error,
+              f"{expr} at a = {a}: exact {ex:.5f}, estimate {es.value:.5f} ± {es.std_error:.5f} "
+              f"(3 significant digits, {abs(es.value - ex) / es.std_error:.1f} se)")
+    lib = cdx.FamilyLibrary.with_defaults()
+    for name, a in [("mcmullen3", 0.105 - 0.0075j), ("mcmullen2", 0.1), ("newton3", 0)]:
+        m = lib.find(name)
+        d = m.degree(a)
+        es = cdx.estimate_lyapunov_exponent(m, a, samples=20000)
+        check(es.ok and not es.exact and es.value - 3 * es.std_error >= 0.5 * math.log(d),
+              f"{name} (d = {d}): L = {es.value:.4f} ± {es.std_error:.4f} ≥ ½ log d = {0.5 * math.log(d):.4f}")
+    kim = rmap("(z^2+a)/(z^2-1)")
+    check(not cdx.estimate_lyapunov_exponent(kim, -1).ok and cdx.estimate_lyapunov_exponent(kim, -0.9).ok,
+          "Kim at a = −1 is the constant 1 (a shared root): undefined, not log 0; a = −0.9 is fine")
+    r1 = cdx.estimate_lyapunov_exponent(mb, 0.3, samples=3000)
+    r2 = cdx.estimate_lyapunov_exponent(mb, 0.3, samples=3000)
+    check(r1.value == r2.value, "the same seed gives the same estimate (one random stream)")
 
 
 if __name__ == "__main__":
