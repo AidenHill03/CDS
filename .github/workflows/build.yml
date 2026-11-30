@@ -230,12 +230,12 @@ jobs:
           case "${{ runner.os }}" in
             Linux)
               export LIBGL_ALWAYS_SOFTWARE=1 CDX_GPU_REQUIRE=1
-              xvfb-run -a -s "-screen 0 1280x1024x24" python -m app.gpu.test_gpu ;;
+              xvfb-run -a -s "-screen 0 1280x1024x24" python -u -m app.gpu.test_gpu ;;
             Windows)
               export QT_OPENGL=software CDX_GPU_REQUIRE=1
-              python -m app.gpu.test_gpu ;;
+              python -u -X faulthandler -m app.gpu.test_gpu ;;
             *)
-              python -m app.gpu.test_gpu ;;
+              python -u -X faulthandler -m app.gpu.test_gpu ;;
           esac
 
       - name: Run the approximation module's tests (offscreen)
