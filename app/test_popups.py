@@ -36,9 +36,16 @@ def _configure_offscreen() -> None:
     cfg = {"synchronousWindowSystemEvents": True, "windowFrameMargins": False,
            "screens": [{"name": n, "x": x, "y": y, "width": w, "height": h, "logicalDpi": 96,
                         "logicalBaseDpi": 96, "dpr": 1} for n, x, y, w, h in SCREENS]}
-    path = Path(tempfile.mkdtemp()) / "screens.json"
-    path.write_text(json.dumps(cfg))
-    os.environ["QT_QPA_PLATFORM"] = f"offscreen:configfile={path}"
+    # Qt splits QT_QPA_PLATFORM's arguments on ':', so an absolute Windows
+    # path ("C:\\Users\\...") would reach the offscreen plugin as just "C",
+    # which it cannot open -- and a missing config file is a qFatal (abort)
+    # before main() prints anything. Hand Qt a colon-free RELATIVE name
+    # instead, and resolve it by creating the QApplication from inside the
+    # config's directory (_make_app below).
+    global _CONFIG_DIR
+    _CONFIG_DIR = tempfile.mkdtemp()
+    (Path(_CONFIG_DIR) / "screens.json").write_text(json.dumps(cfg))
+    os.environ["QT_QPA_PLATFORM"] = "offscreen:configfile=screens.json"
     if "QT_QPA_PLATFORM_PLUGIN_PATH" not in os.environ:
         import PySide6
         plugins = Path(PySide6.__file__).parent / "Qt" / "plugins" / "platforms"
@@ -46,6 +53,7 @@ def _configure_offscreen() -> None:
             os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(plugins)
 
 
+_CONFIG_DIR = ""
 _configure_offscreen()
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt  # noqa: E402
@@ -76,8 +84,23 @@ def settle(app) -> None:
         app.processEvents()
 
 
+def _make_app() -> QApplication:
+    """The QApplication, created with the working directory at the screens
+    config so the relative configfile= name resolves; restored right after
+    (the offscreen plugin reads the file during construction)."""
+    existing = QApplication.instance()
+    if existing is not None:
+        return existing
+    cwd = os.getcwd()
+    os.chdir(_CONFIG_DIR)
+    try:
+        return QApplication([])
+    finally:
+        os.chdir(cwd)
+
+
 def main() -> None:
-    app = QApplication.instance() or QApplication([])
+    app = _make_app()
     from app import popups, theme
     theme.apply(app)
 
