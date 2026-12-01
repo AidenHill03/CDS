@@ -12,22 +12,19 @@ GPU (an OpenGL 3.3 core context; skipped with a message when none can be
 made, unless CDX_GPU_REQUIRE=1, which CI sets on Linux under Mesa llvmpipe
 together with CDX_GPU_ALLOW_SOFTWARE=1):
   * both precisions pass their self-test (float64 only if offered);
-  * AUTO (GPU float32 + float64 fix-up) against cdx, every ported mode, at
-    a moderate zoom and just above the float32 threshold: 100 % label
-    agreement and smooth relative error < 1e-9 (raw float32 / float64
-    figures printed alongside as diagnostics, not asserted);
-  * (the older raw-engine criteria, kept as diagnostics:) PARITY against cdx, every ported mode (julia; parameter: unicritical,
-    multicritical slowest / fastest / per-critical, non-monic, degree 6),
-    at a moderate zoom and just above the float32 threshold:
-      labels (the escaped mask) agree on >= 99.5 % of pixels and every
-      disagreement lies within 2 px of a label boundary; smooth values agree
-      to relative error < 1e-3 on >= 99.9 % of co-labelled pixels -- every
-      one for float64; for float32 those whose orbit escapes within 50
-      iterations and that lie farther than 2 px from a label boundary, at
-      moderate zoom (the all-pixel figure is reported);
-    a REPORTED (not asserted) table covers long-dwell views at the Mandelbrot
-    boundary, where float32 orbits leave the float64 ones -- see the
-    checkpoint notes;
+  * AUTO is DISPLAY-EXACT against Engine = CPU (app/gpu/routing.py), every
+    ported mode (julia; parameter: unicritical, multicritical slowest /
+    fastest / per-critical, non-monic, degree 6; Green's both planes;
+    L(a); the bifurcation measure, whose L is float64 everywhere), at a
+    moderate zoom and just above the float32 threshold: labels 100 %
+    identical, every pixel kept from the float32 pass within 1e-4 relative
+    (the smooth count relative to max(|nu|, 1)), and the painted image
+    (app.sandbox.array_to_rgb) within one colour level on >= 99.9 % of
+    pixels. Fixed-up pixels' differences and the raw float32 / float64
+    figures are printed as diagnostics, not asserted, and so is a table of
+    long-dwell views at the Mandelbrot boundary;
+  * a job's pixel mask: masked pixels bit-identical to an unmasked render,
+    every mode and precision;
   * changing a or a coefficient compiles nothing; a new structure compiles
     one program;
   * tiles: a large job runs in several tiles with monotone progress, and a
@@ -78,7 +75,7 @@ def report(what: str) -> None:
 class FakeEngine:
     def __init__(self, available=True, fp64=False, beats=False, reason=""):
         self.info = GpuInfo(available, renderer="Fake GPU", fp64=fp64, reason=reason)
-        self._self_test = {False: True, True: True}
+        self._self_test = {False: True, True: True, "fp64_faster": beats}
 
     @property
     def available(self):
@@ -115,9 +112,13 @@ def test_routing() -> None:
           == "CPU (no usable GPU: llvmpipe) · 5 ms", "chip: 'CPU (no usable GPU: llvmpipe)'")
     check(EngineReport("gpu64", "X", cached=True).chip_text() == "GPU float64 · X · cached",
           "chip: a cache hit says so")
-    check(EngineReport("gpu32fix", "Intel UHD 617", 120, fixup_fraction=0.123).chip_text()
-          == "GPU float32 + f64 fix-up (12 %) · Intel UHD 617 · 120 ms",
-          "chip: 'GPU float32 + f64 fix-up (n %)'")
+    check(EngineReport("gpu32fix", "Intel UHD 617", 120, fixup_fraction=0.123,
+                       fixup_engine="GPU").chip_text()
+          == "GPU float32 + f64 fix-up (12 %, GPU) · Intel UHD 617 · 120 ms",
+          "chip: 'GPU float32 + f64 fix-up (n %, GPU)' names the fix-up engine")
+    check(EngineReport("gpu64", "X", 9, reason="auto: past float32 precision").chip_text()
+          == "GPU float64 (auto: past float32 precision) · X · 9 ms",
+          "chip: 'GPU float64 (auto: past float32 precision)'")
 
     near = cdx.Viewport(complex(-0.75, 0), 1.5, 512)
     deep = threshold_viewport(c, 512, 0.5)
@@ -140,9 +141,23 @@ def test_routing() -> None:
     check(decide("auto", FakeEngine(fp64=False), "parameter", deep, ok_plan)
           == Decision("cpu", "auto: past float32 precision"),
           "auto past float32, no float64: CPU float64")
-    check(decide("auto", FakeEngine(fp64=True, beats=True), "parameter", deep, ok_plan)
+    check(decide("auto", FakeEngine(fp64=True, beats=False), "parameter", deep, ok_plan)
           == Decision("cpu", "auto: past float32 precision"),
-          "auto past float32, even with a fast GPU float64: CPU float64 (GPU float64 is not exact)")
+          "auto past float32, GPU float64 slower than the CPU: CPU float64")
+    check(decide("auto", FakeEngine(fp64=True, beats=True), "parameter", deep, ok_plan)
+          == Decision("gpu64", "auto: past float32 precision"),
+          "auto past float32, GPU float64 validated and faster: GPU float64")
+    L = "parameter_lyapunov_exponent"
+    check(decide("auto", FakeEngine(fp64=True, beats=True), L, near, ok_plan, float64_only=True)
+          == Decision("gpu64", "bifurcation: float64 L"),
+          "bifurcation (float64 only), fast GPU float64: GPU float64 even at moderate zoom")
+    check(decide("gpu32", FakeEngine(fp64=False), L, near, ok_plan, float64_only=True)
+          == Decision("cpu", "bifurcation: float64 L"),
+          "bifurcation, no GPU float64: CPU float64 even with GPU float32 chosen")
+    check(decide("gpu64", FakeEngine(fp64=True, beats=False), L, near, ok_plan, float64_only=True)
+          == Decision("gpu64"), "bifurcation, GPU float64 chosen: GPU float64")
+    check(decide("cpu", FakeEngine(fp64=True, beats=True), L, near, ok_plan, float64_only=True)
+          == Decision("cpu"), "bifurcation, CPU chosen: the CPU")
     check(decide("gpu64", FakeEngine(fp64=False), "parameter", near, ok_plan) == Decision("gpu32fix"),
           "GPU float64 chosen but unavailable: behaves as Auto")
     check(decide("gpu32", FakeEngine(), "parameter", near, ok_plan) == Decision("gpu32"),
@@ -209,20 +224,71 @@ PARITY_CASES = [
 ]
 
 
-AUTO_SMOOTH_REL = 1e-9
+# DISPLAY-EXACT (app/gpu/routing.py): labels identical to float64's; kept
+# float32 values within KEPT_REL of float64's; the painted image within one
+# colour level of Engine = CPU's on >= RGB_AGREE of pixels.
+KEPT_REL = 1e-4
+RGB_AGREE = 0.999
 
 
-def auto_parity(engine, m, a, vp, st, mode, strategy="slowest", index=0):
-    """Auto through render_map (the app's path) against cdx: (label agreement,
-    max smooth relative error on co-labelled pixels, report)."""
+def _labels(mode: str, arr: np.ndarray) -> np.ndarray | None:
+    """The label image Auto must get exactly right (None: compared through
+    the value and the colours alone)."""
+    if mode in ("julia", "parameter"):
+        return arr[1] > 0.5
+    if mode in ("greens", "parameter_greens"):
+        return arr > 0.0
+    return None
+
+
+def _value(mode: str, arr: np.ndarray) -> np.ndarray:
+    if mode in ("greens", "parameter_greens"):
+        return arr
+    if mode == "parameter_bifurcation":
+        return arr[3]
+    return arr[0]
+
+
+def auto_display_exact(engine, m, a, vp, st, mode, strategy="slowest", index=0):
+    """Auto through render_map (the app's path) against Engine = CPU:
+    (label agreement or None, max rel error on kept pixels, max rel error on
+    fixed pixels, share of pixels within one colour level, report)."""
     from app.session import render_map
+    from app.sandbox import array_to_rgb
+    from app.settings import Settings
     r = EngineReport()
     out = render_map(m, a, vp, st, mode, strategy=strategy, critical_index=index, engine="auto",
                      gpu=engine, report=r)
-    v, e = cpu_render(m, a, vp, st, mode, strategy, index)
-    same = out[1] == e
-    rel = np.abs(out[0] - v) / np.maximum(np.abs(v), 1.0)
-    return float(np.mean(same)), float(rel[same].max()) if same.any() else 0.0, r
+    cpu = render_map(m, a, vp, st, mode, strategy=strategy, critical_index=index)
+    lo, lc = _labels(mode, out), _labels(mode, cpu)
+    agree = None if lo is None else float(np.mean(lo == lc))
+    vo, vc = _value(mode, out), _value(mode, cpu)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rel = np.where(vo == vc, 0.0, np.abs(vo - vc) / np.maximum(np.abs(vc), 1e-300))
+    rel = np.where(np.isnan(vo) & np.isnan(vc), 0.0, rel)
+    rel = np.where(np.isnan(rel), np.inf, rel)
+    kept = np.ones(vo.shape, bool) if r.mask is None else r.mask == 0
+    if mode == "parameter_bifurcation":
+        kept = np.zeros(vo.shape, bool)        # float64 everywhere: nothing kept from float32
+    worst_kept = float(rel[kept].max()) if kept.any() else 0.0
+    worst_fixed = float(rel[~kept].max()) if (~kept).any() else 0.0
+    s = Settings()
+    rgb_o = array_to_rgb(out, mode, s, st.max_iter).astype(int)
+    rgb_c = array_to_rgb(cpu, mode, s, st.max_iter).astype(int)
+    rgb_ok = float(np.mean(np.abs(rgb_o - rgb_c).max(axis=-1) <= 1))
+    return agree, worst_kept, worst_fixed, rgb_ok, r
+
+
+def _auto_row(name, where, mode, agree, worst_kept, worst_fixed, rgb_ok, r) -> None:
+    ok = (r.engine in ("gpu32fix", "gpu64", "cpu") and (agree is None or agree == 1.0)
+          and worst_kept <= KEPT_REL and rgb_ok >= RGB_AGREE)
+    if mode != "parameter_bifurcation":
+        ok = ok and r.engine == "gpu32fix"
+    lab = "—" if agree is None else f"{100 * agree:.3f} %"
+    fix = (f"fix-up {100 * r.fixup_fraction:.1f} % on {r.fixup_engine}" if r.engine == "gpu32fix"
+           else f"engine {r.engine}")
+    check(ok, f"{name} · {where}: labels {lab}, kept max rel {worst_kept:.1e}, "
+              f"RGB ±1 on {100 * rgb_ok:.3f} %, {fix} (fixed max rel {worst_fixed:.1e}, reported)")
 
 
 def test_parity(engine) -> None:
@@ -230,21 +296,22 @@ def test_parity(engine) -> None:
     st = cdx.RenderSettings()
     st.max_iter = 500
     res = 192
-    print("  Auto (GPU float32 + f64 fix-up) -- asserted: 100 % labels, smooth < 1e-9:")
+    report(f"fix-up engine on this machine: {'GPU' if routing.fp64_beats_cpu(engine) else 'CPU'} "
+           f"float64 (GPU/CPU seconds at {routing.FP64_BENCH_RES}²: "
+           f"{engine.__dict__.get('_self_test', {}).get('fp64_times')})")
+    print("  Auto, display-exact -- asserted: labels 100 %, kept values rel <= 1e-4, "
+          "RGB within 1 level on >= 99.9 %:")
     for name, m, a, mode, strategy, (center, scale), tcenter in PARITY_CASES:
         index = 1 if strategy == "per_critical" else 0
         for where, vp in (("moderate", cdx.Viewport(center, scale, res)),
                           ("just above the threshold", threshold_viewport(tcenter, res, 1.25))):
             assert not past_float32_precision(vp)
-            agree, worst, r = auto_parity(engine, m, a, vp, st, mode, strategy, index)
-            check(r.engine == "gpu32fix" and agree == 1.0 and worst < AUTO_SMOOTH_REL,
-                  f"{name} · {where}: labels {100 * agree:.3f} %, max rel {worst:.1e}, "
-                  f"fix-up {100 * r.fixup_fraction:.1f} %")
+            _auto_row(name, where, mode, *auto_display_exact(engine, m, a, vp, st, mode, strategy, index))
             for kind in kinds:   # the raw engines, as diagnostics
                 p, _ = gpu_parity(engine, m, a, vp, st, mode, kind, strategy, index)
                 report(f"      raw {kind} (not asserted): {p.row()}")
 
-    print("\n  Auto, step-2 modes -- asserted: NaN pattern identical, max rel < 1e-9:")
+    print("\n  Auto, step-2 modes (same criterion):")
     cub = cdx.RationalMap.from_expression("z^3 - 3*z + a", "a", {})
     nm = cdx.RationalMap.from_expression("0.5*z^2 + a", "a", {})
     for name, m, a_, mode, (center, scale), tcenter in (
@@ -257,20 +324,11 @@ def test_parity(engine) -> None:
             ("L(a), z^3 - 3z + a", cub, 0j, "parameter_lyapunov_exponent", (0j, 3.0), complex(-2.0, 2.0)),
             ("L(a), 0.5 z^2 + a", nm, 0j, "parameter_lyapunov_exponent", (complex(-1.0, 0), 3.0),
              complex(0.0, 0.5)),
-            ("bifurcation, Mandelbrot", M, 0j, "parameter_bifurcation", (complex(-0.75, 0), 1.5),
-             complex(0, 1))):
+            ("bifurcation (float64 L), Mandelbrot", M, 0j, "parameter_bifurcation",
+             (complex(-0.75, 0), 1.5), complex(0, 1))):
         for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
                           ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
-            from app.session import render_map
-            r = EngineReport()
-            out = render_map(m, a_, vp, st, mode, engine="auto", gpu=engine, report=r)
-            cpu = render_map(m, a_, vp, st, mode)
-            same_nan = np.array_equal(np.isnan(out), np.isnan(cpu))
-            fo, fc = np.nan_to_num(out, nan=0.0), np.nan_to_num(cpu, nan=0.0)
-            with np.errstate(invalid="ignore", divide="ignore"):
-                rel = np.where((fo == fc), 0.0, np.abs(fo - fc) / np.maximum(np.abs(fc), 1e-300))
-            check(r.engine == "gpu32fix" and same_nan and rel.max() < AUTO_SMOOTH_REL,
-                  f"{name} · {where}: max rel {rel.max():.1e}, fix-up {100 * r.fixup_fraction:.1f} %")
+            _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode))
 
     print("\n  Long-dwell views at the Mandelbrot boundary (raw engines REPORTED; Auto asserted):")
     for center, scale, it in ((SEAHORSE, 1e-1, 200), (SEAHORSE, 1e-3, 500), (SEAHORSE, None, 500),
@@ -282,9 +340,9 @@ def test_parity(engine) -> None:
             p, _ = gpu_parity(engine, M, 0j, vp, st2, "parameter", kind)
             report(f"{center:.6f} scale {vp.scale:.1e} max_iter {it} · raw {kind}: "
                    f"{'meets' if p.labels_pass else 'MISSES'} the label criterion · {p.row()}")
-        agree, worst, r = auto_parity(engine, M, 0j, vp, st2, "parameter")
-        report(f"      Auto there: labels {100 * agree:.3f} %, max rel {worst:.1e}, "
-               f"fix-up {100 * r.fixup_fraction:.1f} %")
+        agree, wk, wf, rgb_ok, r = auto_display_exact(engine, M, 0j, vp, st2, "parameter")
+        report(f"      Auto there: labels {100 * agree:.3f} %, kept max rel {wk:.1e}, RGB ±1 on "
+               f"{100 * rgb_ok:.3f} %, fix-up {100 * r.fixup_fraction:.1f} % on {r.fixup_engine}")
 
 
 def test_engine(engine) -> None:
@@ -313,6 +371,24 @@ def test_engine(engine) -> None:
     plan = routing.escape_plan(cdx.RationalMap.multibrot(7), 0.2j, vp, st, "julia")
     routing.render_on_gpu(engine, Decision("gpu32"), plan, "julia", vp, st)
     check(len(programs) == n0 + 1, "a new structure (degree 7) compiles one program")
+
+    # A job's pixel mask (Auto's GPU float64 fix-up): every masked pixel is
+    # bit-identical to an unmasked render, in every GPU mode and precision.
+    # This pins glsl's masked_out design: on Apple's float64 driver every
+    # other way of skipping pixels corrupted their computing neighbours.
+    rng = np.random.default_rng(7)
+    mvp = cdx.Viewport(complex(-0.5, 0.1), 1.4, 96)
+    mask = (rng.random((96, 96)) < 0.3).astype(np.uint8)
+    sel = mask == 1
+    for mode, a in (("julia", complex(-0.12, 0.75)), ("parameter", 0j), ("greens", complex(-0.12, 0.75)),
+                    ("parameter_greens", 0j), ("parameter_lyapunov_exponent", 0j)):
+        plan = routing.escape_plan(M, a, mvp, st, mode)
+        for fp64 in ([False, True] if routing.has_fp64(engine) else [False]):
+            full = engine.render(routing.escape_job(plan, mode, mvp, st, fp64))
+            part = engine.render(routing.escape_job(plan, mode, mvp, st, fp64, mask=mask))
+            bad = int(np.any(part[sel] != full[sel], axis=-1).sum())
+            check(bad == 0, f"masked {mode} ({'float64' if fp64 else 'float32'}): every masked pixel "
+                            f"identical to the unmasked render ({bad} of {int(sel.sum())} differ)")
 
     # tiles, progress, cancel
     big = cdx.Viewport(complex(-0.75, 0), 1.5, 1100)

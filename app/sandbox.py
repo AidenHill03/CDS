@@ -1172,11 +1172,12 @@ def _overscanned(viewport: cdx.Viewport, factor: float) -> cdx.Viewport:
     return cdx.Viewport(viewport.center, viewport.scale * factor, resolution)
 
 
-def array_to_qimage(payload, mode: str, settings: Settings,
-                    max_iter: int, targets: TargetsConfig | None = None) -> QImage:
+def array_to_rgb(payload, mode: str, settings: Settings,
+                 max_iter: int, targets: TargetsConfig | None = None) -> np.ndarray:
     """Converts a cdx render payload (see session.render_map's own
     docstring for what `payload` actually is per mode) into a displayable,
-    COLORED QImage.
+    COLORED (H, W, 3) uint8 image, top row first (array_to_qimage wraps it
+    in a QImage; app/gpu tests compare GPU and CPU renders through it).
 
     cdx render arrays have row 0 at the BOTTOM (matching Viewport::coord;
     see CLAUDE.md) but QImage has row 0 at the TOP -- flip vertically first,
@@ -1266,26 +1267,26 @@ def array_to_qimage(payload, mode: str, settings: Settings,
     (color_targets) -- which is why `targets` is an argument here at all.
     """
     if mode == "parameter_lyapunov_exponent":
-        return _rgb_to_qimage(lyapunov.color_L(np.flipud(payload[0]), settings.color_palette))
+        return lyapunov.color_L(np.flipud(payload[0]), settings.color_palette)
     if mode == "parameter_bifurcation":
-        return _rgb_to_qimage(lyapunov.color_bifurcation(np.flipud(payload[3]), settings.color_palette))
+        return lyapunov.color_bifurcation(np.flipud(payload[3]), settings.color_palette)
     if mode in LYAPUNOV_MODES:
         # Stacked (chi, kind, period, critical); coloured from chi alone,
         # diverging about 0 and clamped at ±L -- display-time, like every
         # mode here, so a new L or colour map never renders.
-        return _rgb_to_qimage(lyapunov.color_lyapunov(np.flipud(payload[0]), settings.lyapunov_clamp,
-                                                      settings.lyapunov_colormap))
+        return lyapunov.color_lyapunov(np.flipud(payload[0]), settings.lyapunov_clamp,
+                                      settings.lyapunov_colormap)
     if mode in TARGETS_MODES:
         cfg = targets if targets is not None else legacy_preset()
         rgb = color_targets(np.flipud(payload[0]), np.flipud(payload[1]), cfg, max_iter)
-        return _rgb_to_qimage(rgb)
+        return rgb
     if mode == "basin":
         labels = np.flipud(payload[0])
         iterations = np.flipud(payload[1])
         rgb = color_basin(labels, iterations, max_iter=max_iter,
                            period=settings.color_period or None,
                            scaling=settings.color_scaling)
-        return _rgb_to_qimage(rgb)
+        return rgb
     if mode in ("greens", "parameter_greens"):
         values = payload[0] if np.asarray(payload).ndim == 3 else payload
         flipped = np.flipud(values)
@@ -1293,7 +1294,7 @@ def array_to_qimage(payload, mode: str, settings: Settings,
                                   band_width=settings.greens_band_width,
                                   period_bands=settings.greens_period_bands,
                                   contour=settings.greens_contour)
-        return _rgb_to_qimage(rgb)
+        return rgb
     if mode == "parameter_basin":
         # Always stacked (counts, unresolved, certain) -- see render_map's
         # own docstring; categorical coloring (color_parameter_basin), NOT
@@ -1307,7 +1308,7 @@ def array_to_qimage(payload, mode: str, settings: Settings,
         unresolved = np.flipud(payload[1])
         certain = np.flipud(payload[2])
         rgb = color_parameter_basin(counts, unresolved, certain)
-        return _rgb_to_qimage(rgb)
+        return rgb
     if mode == "parameter_period":
         # Always stacked (periods, undetermined, is_infinity) -- see
         # render_map's own docstring; categorical coloring
@@ -1317,7 +1318,7 @@ def array_to_qimage(payload, mode: str, settings: Settings,
         undetermined = np.flipud(payload[1])
         is_infinity = np.flipud(payload[2])
         rgb = color_parameter_period(periods, undetermined, is_infinity)
-        return _rgb_to_qimage(rgb)
+        return rgb
     # "julia" (values, escaped, labels) and "parameter" (values, escaped)
     # are always stacked: color the values layer with the ESCAPED MASK
     # deciding interior vs exterior -- never "value > 0", which painted fast
@@ -1329,8 +1330,14 @@ def array_to_qimage(payload, mode: str, settings: Settings,
                                  scaling=settings.color_scaling,
                                  period=settings.color_period or None,
                                  escaped=np.flipud(payload[1]))
-        return _rgb_to_qimage(rgb)
+        return rgb
     raise AssertionError(f"unreachable: mode={mode!r}")
+
+
+def array_to_qimage(payload, mode: str, settings: Settings,
+                    max_iter: int, targets: TargetsConfig | None = None) -> QImage:
+    """array_to_rgb as a QImage (see its docstring)."""
+    return _rgb_to_qimage(array_to_rgb(payload, mode, settings, max_iter, targets))
 
 
 def _rgb_to_qimage(rgb: np.ndarray) -> QImage:
@@ -1962,13 +1969,37 @@ class ImageView(QWidget):
         if mode in TARGETS_MODES:
             return describe_pixel(payload[0][raw_row, col], payload[2][raw_row, col],
                                   self.session.targets)
+        # L and chi are computed in float64 AT THE CURSOR, never read from
+        # the image (whose values may come from a GPU float32 pass -- see
+        # app/gpu/routing.py, "POINT READOUTS"). An estimated L (a rational
+        # family: M root solves) is the image's own CPU value instead.
         if mode in L_MODES:
-            return lyapunov.describe_L_pixel(mode, payload, raw_row, col)
+            point = None
+            if cdx.polynomial_escape_certified(self.session.map):
+                try:
+                    point = lyapunov.lyapunov_exponent(self.session.map,
+                                                       self._pixel_to_complex(pixel))
+                except Exception:   # a degenerate parameter: fall back to the image
+                    point = None
+            return lyapunov.describe_L_pixel(mode, payload, raw_row, col, point)
         if mode in LYAPUNOV_MODES:
-            return lyapunov.describe_pixel(payload[0][raw_row, col], payload[1][raw_row, col],
-                                           payload[2][raw_row, col],
-                                           payload[3][raw_row, col] if mode == "parameter_lyapunov"
-                                           else None)
+            w = self._pixel_to_complex(pixel)
+            st = self.session.settings
+            try:
+                chi, crit = lyapunov.point_chi(self.session.map, self.session.param, w,
+                                               "parameter" if mode == "parameter_lyapunov"
+                                               else "dynamical", self.session.render_settings,
+                                               lyapunov.LyapunovConfig.from_settings(st),
+                                               st.parameter_critical_index)
+            except Exception:
+                return lyapunov.describe_pixel(payload[0][raw_row, col], payload[1][raw_row, col],
+                                               payload[2][raw_row, col],
+                                               payload[3][raw_row, col]
+                                               if mode == "parameter_lyapunov" else None)
+            kind = {name: k for k, name in lyapunov._KIND_NAMES.items()}.get(chi.kind,
+                                                                             lyapunov.KIND_UNDEFINED)
+            return lyapunov.describe_pixel(chi.value, kind, chi.period or 0,
+                                           crit if mode == "parameter_lyapunov" else None)
         if mode in ("greens", "parameter_greens") and stacked:
             value = payload[0][raw_row, col]
             exact = payload[1][raw_row, col]

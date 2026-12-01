@@ -34,6 +34,9 @@ MAX_COEFFS = 128
 # radius, nu is evaluated past |z| = 1e8 (at most 16 more steps).
 SMOOTH_FAR2 = 1e16
 SMOOTH_EXTRA = 16
+# Auto keeps an escaped float32 pixel only up to this dwell (routing.py);
+# the error bound is not computed past it.
+FIXUP_DWELL = 50
 
 
 def split3(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -58,6 +61,7 @@ def _header(fp64: bool) -> str:
 #define RMAX 1.7976931348623157e308lf
 #define CERT_TOL 1e-9lf
 #define CERT_TIGHT 1e-13lf
+#define UROUND 1.1102230246251565e-16lf
 #define FP64 1
 """
     return """#version 330 core
@@ -68,6 +72,7 @@ def _header(fp64: bool) -> str:
 #define RMAX 3.4028234e38
 #define CERT_TOL 1e-4
 #define CERT_TIGHT 1e-6
+#define UROUND 5.960464477539063e-08
 """
 
 
@@ -135,11 +140,18 @@ R cabs_rlog(C z) {
     R t = min(abs(z.x), abs(z.y)) / m;
     return rlog(m) + R(0.5) * rlog(R(1) + t * t);
 }
-// The output: (value, flag, value's low part, 1). A float64 value is split
-// hi + lo across two float32 channels so nothing is lost in the read-back.
+// The output: (value, flag, B, 1). float64: B is the value's low part (a
+// double split hi + lo across two float32 channels, so nothing is lost in
+// the read-back). float32: B is gErr, the pass's own bound on the value's
+// absolute error (see orbit_log_error), which Auto's fix-up reads.
+R gErr = R(0);
 vec4 pack_out(R v, float flag) {
     float hi = float(v);
+#ifdef FP64
     return vec4(hi, flag, float(v - R(hi)), 1.0);
+#else
+    return vec4(hi, flag, float(gErr), 1.0);
+#endif
 }
 """
 
@@ -171,9 +183,27 @@ uniform ivec2 uTileOrigin;   // this tile's (col, row) offset in the full image
 {dl}
 {db}
 {dp}
+// A job's optional pixel mask (Auto's float64 fix-up, app/gpu/routing.py).
+// A pixel outside the mask (gSkip) runs the SAME code, cheaply: its
+// coordinate is a far point, its iteration budget (gIterCap) is ONE step,
+// and the escape radius, smooth count and logs answer at once; its output
+// is never read. Every pixel must still ENTER the orbit loop and leave it by
+// escaping: on Apple's float64 driver, an early return, an if/else around
+// the kernel (even one decided per 2x2 quad), or a budget of 0 made the
+// computing pixels nearby come out wrong (n = 1 for n = 2, measured on
+// Green's; test_gpu pins this with a random mask in every mode).
+uniform sampler2D uMask;
+uniform int uUseMask;
+bool gSkip = false;        // this pixel is outside the job's mask
+bool masked_out() {{
+    if (uUseMask == 0) return false;
+    ivec2 p = uTileOrigin + ivec2(gl_FragCoord.xy);
+    return texelFetch(uMask, p, 0).r < 0.5;
+}}
 // Data coordinate of this fragment's pixel, as cdx::Viewport::coord:
 // (center - scale) + pixel_size * index, row 0 at the bottom.
 C pixel_coord() {{
+    if (gSkip) return C(R(1e3), R(0));   // outside the mask: one cheap step (gIterCap)
     int col = uTileOrigin.x + int(gl_FragCoord.x);
     int row = uTileOrigin.y + int(gl_FragCoord.y);
     return C({el} + {ep} * R(col), {eb} + {ep} * R(row));
@@ -181,7 +211,7 @@ C pixel_coord() {{
 """
 
 
-def _escape_core(nz: int, fp64: bool) -> str:
+def _escape_core(nz: int, fp64: bool, na: int = 1) -> str:
     """f's coefficients (scalar globals gc0..), the PolyEscape state, f, and
     the one-orbit escape value -- shared by both planes.
 
@@ -194,9 +224,19 @@ def _escape_core(nz: int, fp64: bool) -> str:
     loop, while scalar doubles are exact. GpuEngine also self-tests every
     precision against cdx before offering it."""
     tol = "1e-13" if fp64 else "1e-6"
+    D = nz - 1
+    scaled = [f"    fs = gc{D};", f"    dfs = C(R({D}), R(0)) * gc{D};", f"    ts = sqrt(norm2(gc{D}));"]
+    for k in range(D - 1, -1, -1):
+        scaled.append("    p *= inv;")
+        scaled.append(f"    fs = cmul(fs, w) + gc{k} * p;")
+        if k >= 1:
+            scaled.append(f"    dfs = cmul(dfs, w) + C(R({k}), R(0)) * gc{k} * p;")
+        scaled.append(f"    ts = ts * aw + sqrt(norm2(gc{k})) * p;")
     pad = "4e-16" if fp64 else "2.4e-7"
     dr, er = _uniform_real("uRUser", fp64)
     dinv, einv = _uniform_real("uInvLogD", fp64)
+    err_k = 2 * (nz + na) + 4
+    fixup_dwell = FIXUP_DWELL
     gdecl = "C " + ", ".join(f"gc{k}" for k in range(nz)) + ";"
     horner = [f"    C acc = gc{nz - 1};"] + [f"    acc = cmul(acc, z) + gc{k};" for k in range(nz - 2, -1, -1)]
     # trimmed degree: highest k with gc_k != 0
@@ -213,6 +253,7 @@ def _escape_core(nz: int, fp64: bool) -> str:
 
     return f"""
 uniform int   uMaxIter;
+int gIterCap;              // this pixel's iteration budget: uMaxIter, or 0 outside a job's mask
 uniform float uDeg;        // d, as cdx: inv_log_d and escape_log_mod
 {dinv}
 R INVLOGD() {{ return {einv}; }}
@@ -230,11 +271,64 @@ C fz(C z) {{
     return acc;
 }}
 
+// |z| without overflowing |z|^2
+R cabs(C z) {{
+    R m = max(abs(z.x), abs(z.y));
+    if (!(m > R(0))) return R(0);
+    R t = min(abs(z.x), abs(z.y)) / m;
+    return m * sqrt(R(1) + t * t);
+}}
+
+// f, f' and the size of f's terms at z, all SCALED by s = max(|z|, 1):
+// fs = f(z) / s^D, dfs = f'(z) / s^(D-1), ts = sum_k |a_k| |z|^k / s^D
+// (D = {nz - 1}, the structural degree). Overflow-free for any finite z,
+// so the error bound below works up to the far radius in float32.
+void f_scaled(C z, out C fs, out C dfs, out R ts, out R sc) {{
+    sc = max(cabs(z), R(1));
+    C w = z / sc;
+    R aw = cabs(w);
+    R inv = R(1) / sc, p = R(1);
+{chr(10).join(scaled)}
+}}
+
+// FLOAT32 ERROR BOUND (Auto's fix-up, app/gpu/routing.py). A first-order
+// forward bound on the error of log|z_N| after N steps from z0, in this
+// precision, kept in RELATIVE form (rho = |dz| / |z|) so it never
+// overflows: the start's own rounding, then each step multiplies rho by
+// |f'(z)| |z| / |f(z)| and adds the rounding of its Horner (ERR_K units of
+// roundoff times the size of its terms over |f(z)|; coefficients that are
+// polynomials in a pixel's parameter included). Near a repelling cycle (a
+// Misiurewicz parameter) the |f'| chain is what makes even a 30-step
+// float32 orbit leave the float64 one. logN: log|z_N|, overflow-free.
+// Every loop is bounded.
+#define ERR_K {err_k}.0
+R orbit_log_error(C z, int N, out R logN) {{
+    R u = R(UROUND);
+    R rho = u;
+    logN = cabs_rlog(z);
+    for (int k = 0; k < N && k < 4096; ++k) {{
+        C fs, dfs; R ts, sc;
+        f_scaled(z, fs, dfs, ts, sc);
+        R fa = cabs(fs);
+        if (!(fa > R(0)) || !(fa <= HUGE)) return R(1e30);
+        rho = cabs(dfs) * (cabs(z) / sc) / fa * rho + R(ERR_K) * u * (ts / fa + R(1));
+        if (!(rho < R(1e30))) return R(1e30);
+        logN = R({nz - 1}) * rlog(sc) + cabs_rlog(fs);
+        if (k + 1 < N) {{
+            z = fz(z);
+            if (!(norm2(z) <= HUGE)) return R(1e30);
+        }}
+    }}
+    return rho + R(8) * u * abs(logN);
+}}
+int gSteps;                // the step a smooth value was taken at (smooth_far)
+
 // cdx polynomial_escape_radius_abs on the coefficients (trailing zeros
 // trimmed): the positive root of |a_d| r^d - sum_(k<d) |a_k| r^k - r, never
 // below floor_r. Also returns the trimmed degree and |a_d|; d < 2 or a zero
 // lead returns floor_r.
 R escape_radius(R floor_r, out int d, out R lead) {{
+    if (gSkip) {{ d = 2; lead = R(1); return max(floor_r, R(2)); }}
 {chr(10).join(trim)}
     lead = R(0);
     if (d < 2) return floor_r;
@@ -276,6 +370,7 @@ void set_escape_from_coeffs() {{
 
 // cdx smooth_escape_log
 R smooth_log(int n, R log_mod) {{
+    if (gSkip) return R(0);
     R logR = R(0.5) * rlog(gR2);
     if (!(logR > R(0))) logR = LN2;
     R nu = R(n) + R(1) - rlog((log_mod + gOffset) / logR) * INVLOGD();
@@ -284,13 +379,32 @@ R smooth_log(int n, R log_mod) {{
 
 // cdx smooth_escape_far: evaluate nu past |z| = 1e8
 R smooth_far(int n, C z, R m2) {{
+    if (gSkip) {{ gSteps = n; return R(0); }}
     for (int k = 0; k < {SMOOTH_EXTRA} && m2 <= R({SMOOTH_FAR2:.0e}); ++k) {{
         C nz = fz(z);
         R nm2 = norm2(nz);
         if (!(nm2 <= HUGE)) break;
         z = nz; m2 = nm2; ++n;
     }}
+    gSteps = n;
     return smooth_log(n, R(0.5) * rlog(m2));
+}}
+
+// gErr for a smooth value just taken by smooth_far from z0: the bound on
+// log|z_N| through d(nu) = d(log|z_N|) / ((log|z_N| + offset) log d), plus
+// the rounding of nu itself. Past FIXUP_DWELL the pixel is recomputed
+// anyway (routing.py), so the bound is not computed: 1.
+R nu_error(C z0, R nu) {{
+#ifdef FP64
+    return R(0);
+#else
+    if (gSteps > {fixup_dwell} + {SMOOTH_EXTRA}) return R(1);
+    R logN;
+    R el = orbit_log_error(z0, gSteps, logN);
+    R denom = (logN + gOffset) / INVLOGD();
+    if (!(denom > R(0))) return R(1);
+    return el / denom + R(8) * R(UROUND) * max(abs(nu), R(1));
+#endif
 }}
 
 // THE BOUNDED CERTIFICATE (Auto's fix-up, app/gpu/routing.py). A pixel the
@@ -307,6 +421,9 @@ R chordal(C a, C b) {{
     return sqrt(norm2(d) / ((R(1) + norm2(a)) * (R(1) + norm2(b))));
 }}
 bool converged_cycle(C z) {{
+#ifdef FP64
+    return false;          // only Auto's float32 pass reads the certificate
+#endif
     C saved = z;
     int power = 1, since = 0;
     for (int i = 1; i <= CERT_STEPS; ++i) {{
@@ -331,19 +448,31 @@ bool converged_cycle(C z) {{
 // stops mattering). false: bounded for max_iter steps (G = 0).
 bool greens_orbit(C z, out R num, out int nOut) {{
     C prev = z;
+    C z0 = z;
     gLast = z;
     R escR = sqrt(gR2);
     num = R(0); nOut = 0;
-    for (int n = 0; n < uMaxIter; ++n) {{
+    gErr = R(0);
+    for (int n = 0; n < gIterCap; ++n) {{
         z = fz(z);
         R m2 = norm2(z);
         if (!(m2 <= HUGE)) {{          // overflowed: cdx escape_log_mod
             num = R(uDeg) * cabs_rlog(prev) + gLogLead + gOffset; nOut = n + 1;
+#ifndef FP64
+            R lgo;
+            gErr = n + 1 <= {fixup_dwell} ? orbit_log_error(z0, n + 1, lgo) + R(8) * R(UROUND) * abs(num)
+                                          : R(1e30);
+#endif
             return true;
         }}
         R mag = sqrt(m2);
         if (mag > escR) {{
             num = rlog(mag) + gOffset; nOut = n + 1;
+#ifndef FP64
+            R lg;
+            gErr = n + 1 <= {fixup_dwell} ? orbit_log_error(z0, n + 1, lg) + R(8) * R(UROUND) * abs(num)
+                                          : R(1e30);
+#endif
             return true;
         }}
         prev = z;
@@ -357,17 +486,24 @@ bool greens_orbit(C z, out R num, out int nOut) {{
 R escape_orbit(C z, out bool esc, out C last) {{
     esc = false;
     last = z;
+    C z0 = z;
     C prev = z;
-    for (int n = 0; n < uMaxIter; ++n) {{
+    gErr = R(0);
+    for (int n = 0; n < gIterCap; ++n) {{
         z = fz(z);
         R m2 = norm2(z);
         if (!(m2 <= HUGE)) {{          // overflowed: cdx escape_log_mod
             esc = true;
-            return smooth_log(n + 1, R(uDeg) * cabs_rlog(prev) + gLogLead);
+            R nu = smooth_log(n + 1, R(uDeg) * cabs_rlog(prev) + gLogLead);
+            gSteps = n + 1;
+            gErr = nu_error(z0, nu);
+            return nu;
         }}
         if (m2 > gR2) {{
             esc = true;
-            return smooth_far(n + 1, z, m2);
+            R nu = smooth_far(n + 1, z, m2);
+            gErr = nu_error(z0, nu);
+            return nu;
         }}
         prev = z;
     }}
@@ -394,6 +530,8 @@ def escape_julia_source(fp64: bool, nz: int) -> str:
 {dll}
 out vec4 o;
 void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
 {load}
     gR2 = {er2}; gOffset = {eoff}; gLogLead = {ell};   // the CPU's own PolyEscape
     bool esc;
@@ -421,10 +559,10 @@ def escape_parameter_source(fp64: bool, nz: int, na: int, ns: int) -> str:
         for j in range(na - 1, -1, -1):
             coeffs.append(f"    gc{k} = cmul(gc{k}, a) + uInAAt({k * na + j});")
     slowest = "\n".join(
-        f"        if (pxEsc) {{ v = escape_orbit(uSeedAt({i}), e, gLast); if (!e) {{ pxEsc = false; cert = converged_cycle(gLast); }} else worst = max(worst, v); }}"
+        f"        if (pxEsc) {{ v = escape_orbit(uSeedAt({i}), e, gLast); if (!e) {{ pxEsc = false; cert = converged_cycle(gLast); }} else {{ worst = max(worst, v); errAcc = max(errAcc, gErr); }} }}"
         for i in range(ns))
     fastest = "\n".join(
-        f"        v = escape_orbit(uSeedAt({i}), e, gLast); if (e) {{ pxEsc = true; best = min(best, v); }} else cert = cert && converged_cycle(gLast);"
+        f"        v = escape_orbit(uSeedAt({i}), e, gLast); if (e) {{ pxEsc = true; best = min(best, v); errAcc = max(errAcc, gErr); }} else cert = cert && converged_cycle(gLast);"
         for i in range(ns))
     pick = "        C s = " + "".join(f"uIndex == {i} ? uSeedAt({i}) : " for i in range(ns - 1)) + f"uSeedAt({ns - 1});"
     return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
@@ -432,19 +570,23 @@ def escape_parameter_source(fp64: bool, nz: int, na: int, ns: int) -> str:
 {acc_a}
 {decl_s}
 {acc_s}
-""" + _escape_core(nz, fp64) + f"""
+""" + _escape_core(nz, fp64, na) + f"""
 uniform int uStrategy;      // 0 slowest, 1 fastest, 2 per-critical (ignored when unicritical)
 uniform int uUnicritical;
 uniform int uIndex;
 out vec4 o;
 void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();     // the PIXEL is the parameter
 {chr(10).join(coeffs)}
     set_escape_from_coeffs();
     R outv = R(0), v;
+    R errAcc = R(0);           // the bound over the orbits the value came from
     bool pxEsc = false, e, cert = true;
     if (uUnicritical != 0) {{
         outv = escape_orbit(uSeedAt(0), e, gLast);
+        errAcc = gErr;
         pxEsc = e;
         cert = !e && converged_cycle(gLast);
     }} else if (uStrategy == 0) {{             // Slowest: escaped iff EVERY orbit escaped
@@ -459,9 +601,11 @@ void main() {{
     }} else {{                                 // PerCritical
 {pick}
         outv = escape_orbit(s, e, gLast);
+        errAcc = gErr;
         pxEsc = e;
         cert = !e && converged_cycle(gLast);
     }}
+    gErr = errAcc;
     vec4 p = pack_out(outv, pxEsc ? 1.0 : 0.0);
     o = vec4(p.xyz, !pxEsc && cert ? 1.0 : 0.0);   // A: certified bounded
 }}
@@ -495,6 +639,8 @@ def greens_julia_source(fp64: bool, nz: int) -> str:
 {dll}
 out vec4 o;
 void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
 {load}
     gR2 = {er2}; gOffset = {eoff}; gLogLead = {ell};
     R num; int n;
@@ -515,9 +661,11 @@ def greens_parameter_source(fp64: bool, nz: int, na: int) -> str:
 {acc_a}
 {decl_s}
 {acc_s}
-""" + _escape_core(nz, fp64) + f"""
+""" + _escape_core(nz, fp64, na) + f"""
 out vec4 o;
 void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();
 {_coeffs_in_a(nz, na)}
     set_escape_from_coeffs();
@@ -533,8 +681,10 @@ def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int) -> str:
     """L(a) for a polynomial, exactly (cdx polynomial_lyapunov_exponent):
     log d + sum over the finite critical points (with multiplicity, constant
     in a: uniforms) of G(c_j), each orbit followed until |z| > 1e20 or for
-    n_needed steps. Output (L hi, 1, L lo, all-bounded): when every orbit
-    stays bounded L is exactly log d, passed in as uLogD."""
+    n_needed steps. Output (L hi, 1, L lo, dwell): dwell -1 when every
+    orbit is certified bounded (L is then exactly log d, passed in as
+    uLogD), else the latest step an orbit left at, or 1e9 when one stayed
+    bounded without a certificate."""
     ncrit = max(1, ncrit)
     decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
     decl_c, acc_c = _uniform_complex_array("uCrit", ncrit, fp64)
@@ -542,18 +692,40 @@ def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int) -> str:
     far2 = "1e40lf" if fp64 else "1e30"
     crit = "\n".join(f"""    {{
         C z = uCritAt({j});
+        C prev = z;
         bool left = false;
         for (int n = 1; n <= steps; ++n) {{
             z = fz(z);
             R m2 = norm2(z);
-            if (!(m2 == m2)) {{ left = true; break; }}
-            if (m2 > R({far2})) {{
-                sum += (R(0.5) * rlog(m2) + off) / dpow(dd, n);
+            if (!(m2 <= HUGE)) {{
+                // overflowed (float32: |z|^2 past 3e38 before it passed the far
+                // radius): log|z_n| from the previous iterate, as cdx
+                // escape_log_mod
+                R lz = R(d) * cabs_rlog(prev) + rlog(lead);
+                sum += (lz + off) / dpow(dd, n);
+#ifndef FP64
+                R lgo;
+                err += n <= {FIXUP_DWELL} ? orbit_log_error(uCritAt({j}), n, lgo) / dpow(dd, n) : R(1e30);
+#endif
                 left = true;
+                dwell = max(dwell, float(n));
                 break;
             }}
+            if (m2 > R({far2})) {{
+                R gj = (R(0.5) * rlog(m2) + off) / dpow(dd, n);
+                sum += gj;
+#ifndef FP64
+                R lgo;
+                err += n <= {FIXUP_DWELL} ? orbit_log_error(uCritAt({j}), n, lgo) / dpow(dd, n) : R(1e30);
+#endif
+                left = true;
+                dwell = max(dwell, float(n));
+                break;
+            }}
+            prev = z;
         }}
-        if (left || !converged_cycle(z)) certified = false;
+        if (left) certified = false;
+        else if (!converged_cycle(z)) {{ certified = false; dwell = 1e9; }}
     }}""" for j in range(ncrit))
     return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
 {decl_a}
@@ -561,12 +733,14 @@ def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int) -> str:
 {decl_c}
 {acc_c}
 {dlogd}
-""" + _escape_core(nz, fp64) + f"""
+""" + _escape_core(nz, fp64, na) + f"""
 uniform int uNCrit;
 uniform int uDegPlan;      // the plan's degree: L = log d exactly needs uLogD
 R dpow(R x, int n) {{ R r = R(1); for (int i = 0; i < n; ++i) r *= x; return r; }}
 out vec4 o;
 void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();
 {_coeffs_in_a(nz, na)}
     // polynomial_lyapunov_exponent: trimmed degree, offset, certified rho
@@ -579,13 +753,16 @@ void main() {{
     R logd = d == uDegPlan ? {elogd} : rlog(dd);
     R Cc = rlog(max(R(1), rho)) + abs(off);
     int nNeeded = int(ceil(float(rlog((R(46.1) + Cc) / R(1e-17)) / rlog(dd)))) + 1;
-    int steps = min(uMaxIter, nNeeded);
+    int steps = min(gIterCap, nNeeded);
     R sum = R(0);
     bool certified = true;     // every critical orbit bounded AND on an attracting cycle
+    float dwell = 0.0;         // the latest step a critical orbit left; 1e9: one stayed, uncertified
+    R err = R(0);              // float32: the bound on L's error (orbit_log_error)
 {crit}
     R L = logd + sum;
+    gErr = err + R(8) * R(UROUND) * abs(L);
     vec4 p = pack_out(L, 1.0);
-    o = vec4(p.x, p.y, p.z, certified ? 1.0 : 0.0);
+    o = vec4(p.x, p.y, p.z, certified ? -1.0 : dwell);
 }}
 """)
 

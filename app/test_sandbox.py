@@ -1041,6 +1041,33 @@ def main() -> None:
           "checks the FORMAT stays well-formed and does not crash; the values themselves "
           "are tested in app.test_session")
 
+    # Prompt C (display-exact Auto): L and chi under the cursor are computed
+    # in float64 AT THE POINT, never read from the image -- whose values may
+    # come from a GPU float32 pass. A payload of garbage must not show.
+    from app import lyapunov as lyap_mod
+    readout_pane.set_render_mode("parameter_lyapunov_exponent")
+    l_array = render_map(readout_session.map, readout_session.param, readout_pane.viewport,
+                         readout_session.render_settings, "parameter_lyapunov_exponent")
+    l_array = l_array.copy()
+    l_array[0] = 99.0
+    readout_view.set_image(l_array, readout_pane.viewport)
+    l_text = readout_view.cursor_readout_text(QPoint(200, 200))
+    w = readout_view._pixel_to_complex(QPoint(200, 200))
+    true_L = lyap_mod.lyapunov_exponent(readout_session.map, w)
+    check(f"L = {true_L.value:.4f}" in l_text and "99" not in l_text.split("j", 1)[1],
+          f"L(a) under the cursor is computed at the point in float64, not read from the image "
+          f"({l_text!r})")
+    readout_pane.set_render_mode("parameter_lyapunov")
+    chi_array = render_map(readout_session.map, readout_session.param, readout_pane.viewport,
+                           readout_session.render_settings, "parameter_lyapunov").copy()
+    chi_array[0] = 42.0
+    chi_array[1] = 0.0
+    readout_view.set_image(chi_array, readout_pane.viewport)
+    chi_text = readout_view.cursor_readout_text(QPoint(200, 200))
+    check("42" not in chi_text.split("j", 1)[1] and "χ" in chi_text,
+          f"χ under the cursor is computed at the point in float64, not read from the image "
+          f"({chi_text!r})")
+
     # Stage 2: a RATIONAL map's "julia" render is stacked too -- the cursor
     # readout must sample it the SAME way basin's own stacked array is
     # sampled, not crash trying to unpack a 3D array's .shape into (h, w).

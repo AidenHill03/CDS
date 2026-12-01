@@ -6,9 +6,10 @@ Writes a markdown table to bench/results/gpu-<date>-<gpu>.md (and prints it):
 the GPU's name and driver, the CPU, and the best of --repeat timings per
 case and engine, after one untimed warm-up (shader compile). A case or
 engine the GPU cannot run yet says why instead of a time. The Auto column is
-what the app does by default: GPU float32, then the float64 fix-up on the
-CPU (app/gpu/routing.py), with the share of pixels recomputed and the time
-split between the two.
+what the app does by default (app/gpu/routing.py, display-exact): GPU
+float32, then the float64 fix-up on the fastest validated float64 engine
+(GPU or CPU, named), with the share of pixels recomputed and the time split
+between the two; past the float32 limit, that float64 engine alone.
 
 Cases (prompt C): Mandelbrot at the default view and at zoom 1e-4, a
 degree-6 rational family, and Lyapunov. Only the escape-time modes have a
@@ -33,7 +34,7 @@ import cdx
 
 from app.gpu import routing
 from app.gpu.engine import GpuEngine
-from app.gpu.routing import Decision, past_float32_precision
+from app.gpu.routing import Decision, past_float32_precision  # noqa: F401
 
 
 def cpu_name() -> str:
@@ -93,19 +94,19 @@ def time_gpu(engine, kind, m, a, mode, vp, st, repeat):
 
 
 def time_auto(engine, m, a, mode, vp, st, repeat):
-    """(total ms, float32 ms, fix-up ms, fix-up fraction), best total of `repeat`."""
-    if mode not in routing.GPU_MODES or past_float32_precision(vp):
-        return None
+    """Auto through render_map, best total of `repeat` after a warm-up: the
+    EngineReport (engine, ms, gpu_ms, fixup_ms, fixup_fraction, fixup_engine),
+    or None when Auto rendered on the CPU."""
     from app.session import render_map
     best = None
     for i in range(repeat + 1):   # the first is the warm-up
         rep = routing.EngineReport()
         render_map(m, a, vp, st, mode, engine="auto", gpu=engine, report=rep)
-        if rep.engine != "gpu32fix":
+        if rep.engine == "cpu":
             return None
         if i and (best is None or rep.ms < best.ms):
             best = rep
-    return best.ms, best.gpu_ms, best.fixup_ms, best.fixup_fraction
+    return best
 
 
 def main() -> None:
@@ -137,10 +138,13 @@ def main() -> None:
              ,
              f"- CPU: {cpu_name()} ({os.cpu_count()} threads); {platform.system()} {platform.release()} "
              f"{platform.machine()}",
+             f"- Auto's float64 engine here: {'GPU' if routing.fp64_beats_cpu(engine) else 'CPU'} "
+             f"(validated, and faster than the CPU at {routing.FP64_BENCH_RES}²)",
              f"- {args.res}² pixels, best of {args.repeat} after one warm-up; times in ms. "
-             "Auto speed-up: CPU time over Auto's. Auto's image is float64-exact; the raw "
-             "GPU columns are not.", ""]
-    header = ("| case | max_iter | Auto: total (float32 + fix-up), fix-up share | " + " | ".join(
+             "Auto speed-up: CPU time over Auto's. Auto is display-exact (labels as float64, "
+             "values within 1e-4, the painted image within one colour level); Engine = CPU is "
+             "the bit-exact reference.", ""]
+    header = ("| case | max_iter | Auto: total (float32 + fix-up), fix-up share and engine | " + " | ".join(
         {"gpu32": "raw GPU float32", "gpu64": "raw GPU float64"}[k] for k in kinds)
         + " | CPU | Auto speed-up |")
     lines += [header, "|" + "---|" * (header.count("|") - 1)]
@@ -151,9 +155,14 @@ def main() -> None:
         cells = []
         past = past_float32_precision(vp)
         auto = time_auto(engine, m, a, mode, vp, st, args.repeat) if kinds else None
-        auto_cell = (f"{auto[0]:.0f} ({auto[1]:.0f} + {auto[2]:.0f}), {100 * auto[3]:.0f} %"
-                     if auto else ("CPU (past float32 precision)" if past and mode in routing.GPU_MODES
-                                   else "CPU (not on the GPU yet)"))
+        if auto is not None and auto.engine == "gpu32fix":
+            auto_cell = (f"{auto.ms:.0f} ({auto.gpu_ms:.0f} + {auto.fixup_ms:.0f}), "
+                         f"{100 * auto.fixup_fraction:.1f} % on {auto.fixup_engine}")
+        elif auto is not None:
+            auto_cell = f"{auto.ms:.0f}, GPU float64 ({auto.reason or 'chosen'})"
+        else:
+            auto_cell = ("CPU (past float32 precision)" if past and mode in routing.GPU_MODES
+                         else "CPU (not on the GPU yet)")
         for k in kinds:
             t = time_gpu(engine, k, m, a, mode, vp, st, args.repeat)
             if isinstance(t, str):
@@ -168,7 +177,7 @@ def main() -> None:
             small = cdx.Viewport(center, scale, max(8, args.res // 4))
             cpu = 16.0 * time_cpu(m, a, mode, small, st, 1)
             cpu_cell = f"≈{cpu:.0f} (timed at {small.resolution}², ×16)"
-        speed = f"{cpu / auto[0]:.2f}×" if auto else "1× (CPU)"
+        speed = f"{cpu / auto.ms:.2f}×" if auto is not None else "1× (CPU)"
         lines.append(f"| {name} | {max_iter} | {auto_cell} | " + " | ".join(cells)
                      + f" | {cpu_cell} | {speed} |")
         print(lines[-1], flush=True)

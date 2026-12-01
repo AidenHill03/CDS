@@ -285,10 +285,17 @@ def color_bifurcation(density: np.ndarray, palette: str = "viridis") -> np.ndarr
                           PALETTES.get(palette, PALETTES["viridis"]), UNDEFINED_RGB).astype(np.uint8)
 
 
-def describe_L_pixel(mode: str, payload, row: int, col: int) -> str:
+def describe_L_pixel(mode: str, payload, row: int, col: int, point=None) -> str:
     """The cursor readout's sampled field in the L(a) / bifurcation modes.
-    Payload: stacked (L, std_error, exact[, density])."""
-    L, se, exact = payload[0][row, col], payload[1][row, col], payload[2][row, col]
+    Payload: stacked (L, std_error, exact[, density]). `point`, when given,
+    is L computed in float64 AT the cursor (lyapunov_exponent) and is what
+    the readout shows -- never the image's value, which may come from a GPU
+    float32 pass (app/gpu/routing.py); the density is the image's."""
+    if point is not None:
+        L = point.value if point.ok else math.nan
+        se, exact = point.std_error, point.exact
+    else:
+        L, se, exact = payload[0][row, col], payload[1][row, col], payload[2][row, col]
     if not math.isfinite(L):
         return "L undefined"
     text = f"L = {L:.4f}" + (" (exact)" if exact else f" ± {se:.4f} (estimated)")

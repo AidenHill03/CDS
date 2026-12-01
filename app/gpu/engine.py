@@ -121,6 +121,10 @@ class GpuJob:
     height: int
     cancel: object | None = None           # cdx.CancelToken (anything with is_cancelled)
     progress: object | None = None         # callable(done_pixels, total_pixels), any thread
+    # uint8 (height, width), row 0 at the bottom: compute only where nonzero
+    # (Auto's float64 fix-up; glsl masked_out); elsewhere the output is
+    # meaningless. A tile with no masked pixel is not drawn at all (zeros).
+    mask: np.ndarray | None = None
     future: concurrent.futures.Future = field(default_factory=concurrent.futures.Future)
 
 
@@ -386,8 +390,44 @@ def _make_thread_class():
                 raise GpuShaderError("cannot bind program")
             self._apply_uniforms(prog, cache, job.uniforms, job.fp64)
             loc_tile = self._loc(prog, cache, "uTileOrigin")
-            gl = self.gl
             W, H = job.width, job.height
+            texture = self._bind_mask(prog, cache, job)
+            try:
+                return self._draw_tiles(job, loc_tile, W, H)
+            finally:
+                if texture is not None:
+                    texture.release()
+                    texture.destroy()
+
+        def _bind_mask(self, prog, cache, job: GpuJob):
+            """Uploads job.mask as an R8 texture on unit 0 (None: no mask)."""
+            from PySide6.QtOpenGL import QOpenGLPixelTransferOptions, QOpenGLTexture
+            loc_use = self._loc(prog, cache, "uUseMask")
+            if job.mask is None:
+                if loc_use >= 0:
+                    self.gl.glUniform1i(loc_use, 0)
+                return None
+            data = np.ascontiguousarray(np.where(job.mask != 0, 255, 0).astype(np.uint8))
+            tex = QOpenGLTexture(QOpenGLTexture.Target.Target2D)
+            tex.setFormat(QOpenGLTexture.TextureFormat.R8_UNorm)
+            tex.setSize(job.width, job.height)
+            tex.setMipLevels(1)
+            tex.allocateStorage(QOpenGLTexture.PixelFormat.Red, QOpenGLTexture.PixelType.UInt8)
+            opts = QOpenGLPixelTransferOptions()
+            opts.setAlignment(1)
+            tex.setData(QOpenGLTexture.PixelFormat.Red, QOpenGLTexture.PixelType.UInt8,
+                        data.tobytes(), opts)
+            tex.setMinMagFilters(QOpenGLTexture.Filter.Nearest, QOpenGLTexture.Filter.Nearest)
+            tex.bind(0)
+            loc_s = self._loc(prog, cache, "uMask")
+            if loc_s >= 0:
+                self.gl.glUniform1i(loc_s, 0)
+            if loc_use >= 0:
+                self.gl.glUniform1i(loc_use, 1)
+            return tex
+
+        def _draw_tiles(self, job: GpuJob, loc_tile: int, W: int, H: int) -> np.ndarray | None:
+            gl = self.gl
             out = np.empty((H, W, 4), dtype=np.float32)
             total = W * H
             done = 0
@@ -402,6 +442,11 @@ def _make_thread_class():
                     if job.cancel is not None and job.cancel.is_cancelled:
                         return None
                     th = int(max(1, min(TILE_MAX_HEIGHT, th_f, H - ty)))
+                    if job.mask is not None and not job.mask[ty:ty + th, tx:tx + tw].any():
+                        out[ty:ty + th, tx:tx + tw] = 0.0   # nothing to compute here
+                        ty += th
+                        done += th * tw
+                        continue
                     t0 = time.perf_counter()
                     if loc_tile >= 0:
                         gl.glUniform2i(loc_tile, tx, ty)

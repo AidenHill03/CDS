@@ -28,7 +28,8 @@ import numpy as np
 import cdx
 from app.detection import FoundStore, PreimageState
 from app.gpu.engine import GpuShaderError, GpuUnavailable
-from app.gpu.routing import GPU_MODES, Decision, escape_plan, render_auto_fixup, render_on_gpu
+from app.gpu.routing import (GPU_MODES, Decision, escape_plan, fp64_beats_cpu, render_auto_fixup,
+                             render_on_gpu)
 from app.gpu.routing import decide as routing_decide
 from app.render_cache import RenderCache, make_key
 from app.settings import Settings
@@ -206,7 +207,7 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                lyapunov: LyapunovConfig | None = None,
                l_exponent: LExponentConfig | None = None,
                engine: str = "cpu", gpu=None, report=None, progress=None, on_preview=None,
-               pixel_mask=None):
+               pixel_mask=None, float64_only: bool = False):
     """Renders `rational_map` at `param` over `viewport`/`settings`, in the
     given mode. A free function rather than a Session method, and taking
     every value explicitly rather than reading them off a Session, so a
@@ -365,9 +366,11 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
     # routing.render_auto_fixup). The engine that runs is part of the cache
     # key: a raw GPU image is close to, not identical with, cdx's.
     # `pixel_mask` (internal: Auto's fix-up) renders on the CPU only where
-    # it is nonzero, uncached.
+    # it is nonzero, uncached. `float64_only` (internal: the bifurcation
+    # measure's L, a Laplacian that amplifies float32 noise) never renders
+    # in float32.
     decision, plan = _decide_engine(engine, gpu, rational_map, param, viewport, settings, mode,
-                                    strategy, critical_index)
+                                    strategy, critical_index, float64_only)
     if report is not None:
         report.engine, report.reason, report.cached = decision.engine, decision.reason, False
         report.renderer, report.ms, report.tiles = "", 0.0, 0
@@ -412,10 +415,20 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                     return render_map(rational_map, param, viewport, settings, mode, cancel, None,
                                       potential, strategy, critical_index, targets, lyapunov,
                                       l_exponent, "cpu", None, None, None, None, mask)
+
+                def gpu64_pass(mask):
+                    try:
+                        return render_on_gpu(gpu, Decision("gpu64"), plan, mode, viewport, settings,
+                                             strategy, cancel, None, mask)[0]
+                    except (GpuUnavailable, GpuShaderError):
+                        return cpu_pass(mask)
+
+                on_gpu = fp64_beats_cpu(gpu)   # the fastest validated float64 path
                 array, gpu_report = render_auto_fixup(
                     lambda: render_on_gpu(gpu, Decision("gpu32"), plan, mode, viewport, settings,
                                           strategy, cancel, progress),
-                    cpu_pass, mode, cancel, on_preview)
+                    gpu64_pass if on_gpu else cpu_pass, cancel, on_preview,
+                    "GPU" if on_gpu else "CPU")
             else:
                 array, gpu_report = render_on_gpu(gpu, decision, plan, mode, viewport, settings,
                                                   strategy, cancel, progress)
@@ -429,7 +442,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                 key = cache_key("cpu")
         else:
             if report is not None:
-                for f in ("renderer", "ms", "tiles", "fixup_fraction", "gpu_ms", "fixup_ms"):
+                for f in ("renderer", "ms", "tiles", "fixup_fraction", "fixup_engine", "gpu_ms",
+                          "fixup_ms", "mask"):
                     setattr(report, f, getattr(gpu_report, f))
             if array is not None and cache is not None and (cancel is None or not cancel.is_cancelled):
                 cache.put(key, array)
@@ -542,7 +556,7 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
     elif mode == "parameter_bifurcation":
         base = render_map(rational_map, param, viewport, settings, "parameter_lyapunov_exponent",
                           cancel, cache, l_exponent=l_exponent, engine=engine, gpu=gpu,
-                          report=report, progress=progress)
+                          report=report, progress=progress, float64_only=True)
         res = base.shape[-1]
         h = 2.0 * viewport.scale / max(res - 1, 1)
         array = np.concatenate([base, bifurcation_density(base[0], h)[None]])
@@ -572,17 +586,18 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
 
 
 def _decide_engine(engine: str, gpu, rational_map, param, viewport, settings, mode, strategy,
-                   critical_index):
+                   critical_index, float64_only: bool = False):
     """(Decision, plan) -- see app/gpu/routing.py. CPU without asking the GPU
     when the setting is CPU, there is no engine, or the mode has no kernel."""
     if engine == "cpu":
         return Decision("cpu"), None
-    # The bifurcation measure is L(a)'s Laplacian: it runs where L(a) does.
-    as_mode = "parameter_lyapunov_exponent" if mode == "parameter_bifurcation" else mode
-    if gpu is None or as_mode not in GPU_MODES:
-        return routing_decide(engine, gpu, as_mode, viewport, None), None
-    plan = escape_plan(rational_map, param, viewport, settings, as_mode, strategy, critical_index)
-    return routing_decide(engine, gpu, as_mode, viewport, plan), plan
+    # The bifurcation measure is L(a)'s Laplacian: it runs where a float64 L(a) does.
+    if mode == "parameter_bifurcation":
+        mode, float64_only = "parameter_lyapunov_exponent", True
+    if gpu is None or mode not in GPU_MODES:
+        return routing_decide(engine, gpu, mode, viewport, None, float64_only), None
+    plan = escape_plan(rational_map, param, viewport, settings, mode, strategy, critical_index)
+    return routing_decide(engine, gpu, mode, viewport, plan, float64_only), plan
 
 
 class Session:
