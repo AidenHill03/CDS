@@ -65,9 +65,12 @@ PAST_FLOAT32 = "auto: past float32 precision"
 FLOAT64_ONLY = "bifurcation: float64 L"
 
 # Modes with a GPU kernel (step 1 of prompt C: escape / smooth, both planes).
-GPU_MODES = ("julia", "parameter", "greens", "parameter_greens", "parameter_lyapunov_exponent")
+GPU_MODES = ("julia", "parameter", "greens", "parameter_greens", "parameter_lyapunov_exponent",
+             "lyapunov", "parameter_lyapunov")
 # Modes whose pixel is a parameter (the plan is the parameter plane's).
-PARAMETER_GPU_MODES = ("parameter", "parameter_greens", "parameter_lyapunov_exponent")
+PARAMETER_GPU_MODES = ("parameter", "parameter_greens", "parameter_lyapunov_exponent",
+                       "parameter_lyapunov")
+LYAPUNOV_GPU_MODES = ("lyapunov", "parameter_lyapunov")
 
 
 def past_float32_precision(viewport: cdx.Viewport) -> bool:
@@ -141,6 +144,26 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
         plan["ok"] = fit and plan["crit_ok"]
         if not plan["ok"]:
             plan["reason"] = plan["reason"] if not fit else "critical points move with a"
+    elif mode == "parameter_lyapunov":
+        # chi per critical LABEL, in cdx's critical_point_labels order: the
+        # GPU needs them constant in a (and finite) to pass them as uniforms
+        fit = plan["z_terms"] > 0
+        labels = []
+        if fit and plan["crit_ok"]:
+            l1 = list(rational_map.critical_point_labels(complex(1.0, 0.0)))
+            l2 = list(rational_map.critical_point_labels(complex(0.3, -0.2)))
+            same = len(l1) == len(l2) and all(abs(x - y) <= 1e-12 * max(1.0, abs(x))
+                                              for x, y in zip(l1, l2))
+            if same and all(np.isfinite(x.real) and np.isfinite(x.imag) for x in l1):
+                labels = l1
+            else:
+                fit = False
+                plan["reason"] = "critical points move with a"
+        elif fit:
+            fit = False
+            plan["reason"] = "critical points move with a"
+        plan["ok"] = fit
+        plan["lyap_labels"] = labels
     return plan
 
 
@@ -226,7 +249,8 @@ def _too_big(plan: dict, mode: str) -> bool:
     if mode in PARAMETER_GPU_MODES:
         return (plan["z_terms"] * plan["a_terms"] > glsl.MAX_COEFFS
                 or len(plan["seeds"]) > glsl.MAX_SEEDS
-                or len(plan["all_critical"]) > glsl.MAX_SEEDS)
+                or len(plan["all_critical"]) > glsl.MAX_SEEDS
+                or len(plan.get("lyap_labels", ())) > glsl.MAX_SEEDS)
     return len(plan["coeffs"]) > glsl.MAX_COEFFS
 
 
@@ -241,19 +265,28 @@ def _view_uniforms(u: Uniforms, viewport: cdx.Viewport) -> None:
 
 def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.RenderSettings,
                fp64: bool, strategy: str = "slowest", cancel=None, progress=None,
-               mask: np.ndarray | None = None) -> GpuJob:
-    """The GPU job for `mode` (any of GPU_MODES) from its plan."""
+               mask: np.ndarray | None = None, extra: dict | None = None) -> GpuJob:
+    """The GPU job for `mode` (any of GPU_MODES) from its plan. `extra`:
+    the Lyapunov modes' {"lyapunov": LyapunovConfig, "critical_index": k}."""
+    extra = extra or {}
     u = Uniforms()
+    if mode in LYAPUNOV_GPU_MODES:
+        cfg = extra.get("lyapunov")
+        u.ints["uBurn"] = int(getattr(cfg, "burn_in", 100))
+        u.ints["uN"] = int(getattr(cfg, "n", 1000))
+        u.ints["uMetric"] = glsl.LYAP_METRIC.get(getattr(cfg, "metric", "spherical"), 0)
+        u.ints["uExact"] = 1 if getattr(cfg, "exact", True) else 0
     _view_uniforms(u, viewport)
     d = int(plan["degree"])
     u.ints["uMaxIter"] = int(settings.max_iter)
     u.floats["uDeg"] = float(d)
     u.reals["uInvLogD"] = 1.0 / math.log(d) if d >= 2 else 0.0
     u.reals["uRUser"] = float(plan["r_user"])
-    if mode in ("julia", "greens"):
+    if mode in ("julia", "greens", "lyapunov"):
         coeffs = np.asarray(plan["coeffs"], dtype=np.complex128)
         nz = len(coeffs)
-        source = (glsl.escape_julia_source if mode == "julia" else glsl.greens_julia_source)(fp64, nz)
+        source = {"julia": glsl.escape_julia_source, "greens": glsl.greens_julia_source,
+                  "lyapunov": glsl.lyapunov_julia_source}[mode](fp64, nz)
         u.complex_arrays["uCoef"] = coeffs
         u.reals["uR2"] = float(plan["R2"])
         u.reals["uOffsetU"] = float(plan["offset"])
@@ -268,6 +301,13 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
             u.ints["uStrategy"] = glsl.STRATEGY_CODES.get(strategy, 0)
             u.ints["uUnicritical"] = 1 if plan["unicritical"] else 0
             u.ints["uIndex"] = int(plan["critical_index"])
+        elif mode == "parameter_lyapunov":
+            labels = np.asarray(plan["lyap_labels"], dtype=np.complex128)
+            source = glsl.lyapunov_parameter_source(fp64, nz, na, len(labels))
+            u.complex_arrays["uLab"] = labels
+            cfg = extra.get("lyapunov")
+            u.ints["uCombine"] = glsl.LYAP_COMBINE.get(getattr(cfg, "strategy", "max"), 0)
+            u.ints["uIndex"] = min(max(int(extra.get("critical_index", 0)), 0), max(len(labels) - 1, 0))
         elif mode == "parameter_greens":
             source = glsl.greens_parameter_source(fp64, nz, na)
             u.complex_arrays["uSeed"] = np.asarray([plan["greens_seed"]], dtype=np.complex128)
@@ -286,8 +326,8 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
 
 def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
                   viewport: cdx.Viewport, settings: cdx.RenderSettings, strategy: str = "slowest",
-                  cancel=None, progress=None, mask: np.ndarray | None = None
-                  ) -> tuple[np.ndarray | None, EngineReport]:
+                  cancel=None, progress=None, mask: np.ndarray | None = None,
+                  extra: dict | None = None) -> tuple[np.ndarray | None, EngineReport]:
     """Renders on the GPU in the same array layout render_map returns for
     the CPU (julia: (3, H, W) value/escaped/labels; parameter: (2, H, W);
     Green's: (H, W); L(a): (3, H, W) L/std_error/exact). None when
@@ -297,12 +337,17 @@ def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
     GpuShaderError."""
     fp64 = decision.engine == "gpu64"
     res = viewport.resolution
+    zeros = np.zeros((res, res), dtype=bool)
     if mode == "parameter" and not plan["seeds"]:   # no free critical point: honest zeros, as cdx
-        zeros = np.zeros((res, res), dtype=bool)
         return np.zeros((2, res, res)), EngineReport(engine=decision.engine,
                                                      renderer=engine.info.short_renderer,
                                                      labels=zeros, certain=~zeros)
-    job = escape_job(plan, mode, viewport, settings, fp64, strategy, cancel, progress, mask)
+    if mode == "parameter_lyapunov" and not plan["lyap_labels"]:   # undefined everywhere, as cdx
+        nan = np.full((res, res), np.nan)
+        return (np.stack([nan, np.full((res, res), 3.0), np.zeros((res, res)), np.full((res, res), -1.0)]),
+                EngineReport(engine=decision.engine, renderer=engine.info.short_renderer,
+                             labels=zeros, certain=~zeros))
+    job = escape_job(plan, mode, viewport, settings, fp64, strategy, cancel, progress, mask, extra)
     t0 = time.perf_counter()
     rgba = engine.render(job)
     ms = (time.perf_counter() - t0) * 1000.0
@@ -323,6 +368,8 @@ def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
     # pixel by its dwell AND its error bound, a bounded one by its
     # certificate (glsl converged_cycle: on an attracting cycle, confirmed
     # a period later).
+    if mode in LYAPUNOV_GPU_MODES:
+        return _decode_lyapunov(mode, value, err, flag, a3, report)
     with np.errstate(invalid="ignore"):
         if mode in ("julia", "parameter"):
             labels = flag > 0.5
@@ -363,6 +410,28 @@ def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
     logd = math.log(int(plan["degree"]))
     L = np.where(ok & (a3 < -0.5) & (np.abs(L - logd) < 1e-6), logd, L)
     return np.stack([L, np.zeros_like(L), ok.astype(np.float64)]), report
+
+
+def _decode_lyapunov(mode, value, err, flag, a3, report):
+    """(chi, kind, period, critical) as cdx's LyapunovImages, from the
+    kernel's (chi, kind + 8 period, B, +-(critical + 2)). Labels for the
+    fix-up: kind, period and (parameter plane) which critical point. A
+    pixel is certain when the float32 kernel was sure of every decision
+    (glsl track / pixel_lyapunov) and its bound on chi is within KEEP_REL of
+    max(|chi|, 1) -- chi is shown on a diverging scale clamped at +-L, so
+    its error matters absolutely near 0."""
+    code = np.rint(flag).astype(np.int64)
+    kind = (code % 8).astype(np.float64)
+    period = (code // 8).astype(np.float64)
+    crit = (np.abs(np.rint(a3)) - 2).astype(np.float64) if mode == "parameter_lyapunov" \
+        else np.full(value.shape, -1.0)
+    chi = np.where(kind == 2, -np.inf, np.where(kind == 3, np.nan, value))
+    period = np.where(kind == 3, 0.0, period)
+    report.labels = (code * 64 + (crit + 1).astype(np.int64))
+    with np.errstate(invalid="ignore"):
+        sure = (a3 > 0.0) & ((kind == 2) | (err <= KEEP_REL * np.maximum(np.abs(value), 1.0)))
+    report.certain = sure & (kind != 0) & (kind != 3)
+    return np.stack([chi, kind, period, crit]), report
 
 
 # ---- Auto: float32 pass + float64 fix-up ---------------------------------------------

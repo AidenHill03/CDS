@@ -767,6 +767,445 @@ void main() {{
 """)
 
 
+# ---- the orbit tracker (prompt C, step 2: Lyapunov chi and Targets) -------------------
+LYAP_COMBINE = {"max": 0, "min": 1, "per_critical": 2}
+LYAP_METRIC = {"spherical": 0, "euclidean": 1}
+
+def _tracker_core(nz: int, fp64: bool) -> str:
+    """cdx critical_orbits.cpp's track_critical_orbit for a certified
+    polynomial (infinity is |z|^2 > gR2), and lyapunov.cpp's finite-time
+    lyapunov_orbit on both sphere charts -- scalar code only (no arrays: see
+    _escape_core). Needs _escape_core first (fz, gR2, gIterCap, cabs).
+
+    PRECISION. float64 uses cdx's own thresholds, so a float64 pass gives
+    cdx's labels (Auto's GPU float64 fix-up). float32 cannot reach them
+    (Newton to 1e-14, a landed cycle to 1e-8), so its thresholds are looser
+    and it also says how SURE it is (tSure, tErr): a pixel Auto keeps from
+    the float32 pass must be robustly inside every decision -- clearly
+    attracting, clearly near its cycle, its minimal period clearly
+    separated, its multiplier's error bound small -- else the float64 fix-up
+    recomputes it (app/gpu/routing.py)."""
+    D = nz - 1
+    d1 = ([f"    C acc = C(R({D}), R(0)) * gc{D};"] if D >= 1 else ["    C acc = C(R(0), R(0));"])
+    d1 += [f"    acc = cmul(acc, z) + C(R({k}), R(0)) * gc{k};" for k in range(D - 1, 0, -1)]
+    d2 = ([f"    C acc = C(R({D * (D - 1)}), R(0)) * gc{D};"] if D >= 2 else ["    C acc = C(R(0), R(0));"])
+    d2 += [f"    acc = cmul(acc, z) + C(R({k * (k - 1)}), R(0)) * gc{k};" for k in range(D - 1, 1, -1)]
+    # Reciprocal chart: rN(x) = sum_k gc_(d-k) x^k for the TRIMMED degree d
+    # (lyapunov.cpp SphereFraction::assign), by Horner from gc0 upward.
+    rn = [f"    C v = gc0, dv = C(R(0), R(0));"]
+    for k in range(1, nz):
+        rn.append(f"    if ({k} <= d) {{ dv = cmul(dv, x) + v; v = cmul(v, x) + gc{k}; }}")
+    pn = [f"    C v = gc{D}, dv = C(R(0), R(0));"]
+    for k in range(D - 1, -1, -1):
+        pn.append(f"    if ({k} < d) {{ dv = cmul(dv, x) + v; v = cmul(v, x) + gc{k}; }}")
+    trim = ["    int d = -1;"] + [f"    if (d < 0 && gc{k} != C(R(0), R(0))) d = {k};" for k in range(nz - 1, -1, -1)]
+    if fp64:
+        consts = """#define T_NEWTON_TOL 1e-14lf
+#define T_LANDED 1e-8lf
+#define T_MINPER 1e-7lf
+#define T_PARABOLIC 1e-12lf"""
+    else:
+        consts = """#define T_NEWTON_TOL 2e-7
+#define T_LANDED 1e-4
+#define T_MINPER 1e-4
+#define T_PARABOLIC 1e-6"""
+    return f"""
+{consts}
+#define T_CLOSURE 1e-4             // CriticalOrbitOptions::closure_eps
+#define T_MARGIN 1e-6              // attracting_margin
+#define T_NEAR_CYCLE 1e-2          // kNearCycle
+#define T_MAX_REF_AGE 128          // kMaxRefAge
+#define T_SUPER 1e-12              // kSuperattractingMultiplier
+#define LOG_CLAMP -690.7755278982137   // kLyapunovLogClamp
+
+C fdz(C z) {{
+{chr(10).join(d1)}
+    return acc;
+}}
+C fd2z(C z) {{
+{chr(10).join(d2)}
+    return acc;
+}}
+bool finite_c(C z) {{ return abs(z.x) <= HUGE && abs(z.y) <= HUGE; }}
+// cdx chordal (critical_orbits.cpp): 2|z - w| / sqrt((1+|z|^2)(1+|w|^2))
+R tchordal(C a, C b) {{
+    return R(2) * cabs(a - b) / sqrt((R(1) + norm2(a)) * (R(1) + norm2(b)));
+}}
+
+// The tracker's answer (track): tKind 0 undetermined, 1 infinity, 2 a cycle;
+// its period, multiplier, one refined cycle point, and the step it was
+// decided at. float32 only: tSure and tErr (the bound on log|lambda| / period).
+int tKind, tPeriod, tSteps;
+C tLam, tX;
+bool tSure;
+R tErr;
+R tSep;      // float32: the closest a REJECTED divisor of the period came (minimal period)
+
+// cdx try_cycle: Newton on f^q(x) - x from the candidate z_ref, minimal
+// period, multiplier, attracting, near the orbit. true: tKind = 2.
+bool try_cycle(C ref, int p, C zn) {{
+    // 1. minimal divisor q of p with f^q(ref) within the closure distance
+    int q = p;
+    C w = ref;
+    for (int j = 1; j < p && j < 4096; ++j) {{
+        w = fz(w);
+        if (!finite_c(w)) return false;
+        if (p % j == 0 && tchordal(w, ref) < R(T_CLOSURE)) {{ q = j; break; }}
+    }}
+    // 2. Newton on g(x) = f^q(x) - x
+    C x = ref;
+    bool converged = false;
+    for (int k = 0; k < 30; ++k) {{
+        C y = x, Dq = C(R(1), R(0));
+        for (int i = 0; i < q && i < 4096; ++i) {{ Dq = cmul(Dq, fdz(y)); y = fz(y); }}
+        if (!finite_c(y) || !finite_c(Dq)) return false;
+        C gp = Dq - C(R(1), R(0));
+        if (cabs(gp) < R(T_PARABOLIC)) return false;   // parabolic
+        C dx = cdiv(y - x, gp);
+        x -= dx;
+        if (!finite_c(x)) return false;
+        if (cabs(dx) <= R(T_NEWTON_TOL) * max(R(1), cabs(x))) {{ converged = true; break; }}
+    }}
+    // 3. landed on a periodic point; its minimal period
+    C y = x;
+    for (int i = 0; i < q && i < 4096; ++i) {{ y = fz(y); if (!finite_c(y)) return false; }}
+    R landed = tchordal(y, x);
+    if (landed > R(T_LANDED)) return false;
+    int qm = q;
+    tSep = R(1e30);
+    for (int dd = 1; dd < q && dd < 4096; ++dd) {{
+        if (q % dd != 0) continue;
+        bool repeats = true;
+        R worst = R(0);
+        C a = x, b = x;
+        for (int i = 1; i < q && i < 4096; ++i) {{
+            a = fz(a);
+            b = (i % dd == 0) ? x : fz(b);
+            if (i >= dd) {{
+                R c = tchordal(a, b);
+                worst = max(worst, c);
+                if (c >= R(T_MINPER)) {{ repeats = false; break; }}
+            }}
+        }}
+        if (repeats) {{ qm = dd; break; }}
+        tSep = min(tSep, worst);
+    }}
+    // 4. attracting?
+    C lam = C(R(1), R(0));
+    C c = x;
+    R dmin = R(1e30);
+    for (int i = 0; i < qm && i < 4096; ++i) {{
+        lam = cmul(lam, fdz(c));
+        dmin = min(dmin, tchordal(zn, c));
+        c = fz(c);
+    }}
+    R al = cabs(lam);
+    if (!finite_c(lam) || !(al < R(1) - R(T_MARGIN))) return false;
+    // 5. the orbit is near the cycle it found
+    if (!(dmin < R(T_NEAR_CYCLE))) return false;
+    tKind = 2; tPeriod = qm; tLam = lam; tX = x;
+#ifndef FP64
+    // The float32 bound on log|lambda| / qm, first order. P_i = |(f^i)'(x)|
+    // along the cycle. Evaluating f^qm(x) in float32 errs by
+    // E = K u sum_i max(|c_(i+1)|, 1) |lambda| / P_(i+1) (each step's
+    // rounding carried by the rest of the cycle's derivative); Newton's
+    // fixed point then errs by dx = E / |1 - lambda|, each cycle point by
+    // P_i dx plus its own rounding, and lambda by sum_i |f''/f'|(c_i) dc_i
+    // relative. (An earlier bound without E underestimated a period-17
+    // cycle of z^3 + a tenfold: measured.)
+    R u = R(UROUND), K = R(4 * {nz} + 8);
+    R P = R(1), E = R(0);
+    c = x;
+    for (int i = 0; i < qm && i < 4096; ++i) {{
+        P *= cabs(fdz(c));
+        c = fz(c);
+        E += max(cabs(c), R(1)) * al / max(P, R(1e-30));
+    }}
+    E *= K * u;
+    R dx = E / max(cabs(C(R(1), R(0)) - lam), R(1e-30));
+    R rel = K * u * R(qm);
+    P = R(1);
+    c = x;
+    for (int i = 0; i < qm && i < 4096; ++i) {{
+        C dz = fdz(c);
+        rel += cabs(fd2z(c)) / max(cabs(dz), R(1e-30)) * (P * dx + K * u * max(cabs(c), R(1)));
+        P *= cabs(dz);
+        c = fz(c);
+    }}
+    tErr = rel / R(qm);
+    tSure = converged && al < R(0.999) && dmin < R(2e-3) && landed < R(1e-5)
+            && (tSep > R(1e-2));
+#endif
+    return true;
+}}
+
+// cdx track_critical_orbit (polynomial): budget gIterCap, smooth value not needed here.
+void track(C z) {{
+    tKind = 0; tPeriod = 0; tSteps = 0; tLam = C(R(1), R(0)); tX = z;
+    tSure = false; tErr = R(1e30); tSep = R(1e30);
+    R eps2 = R(T_CLOSURE) * R(T_CLOSURE);
+    R nearInf = R(4) / (R(1e-3) * R(1e-3));
+    C ref = z;
+    int nref = 0, nextReset = 1;
+    bool tried = false;
+    for (int n = 1; n <= gIterCap; ++n) {{
+        z = fz(z);
+        R m2 = norm2(z);
+        if (!(m2 == m2) || !(m2 <= HUGE)) {{
+            if (m2 > HUGE) {{       // past range: at the fixed infinity
+                tKind = 1; tPeriod = 1; tLam = C(R(0), R(0)); tSteps = n;
+                tSure = n <= {FIXUP_DWELL}; tErr = R(0);
+                return;
+            }}
+            tSteps = n; return;     // NaN: undetermined
+        }}
+        if (m2 > gR2) {{            // a certified polynomial: escaped
+            tKind = 1; tPeriod = 1; tLam = C(R(0), R(0)); tSteps = n;
+            tSure = n <= {FIXUP_DWELL}; tErr = R(0);
+            return;
+        }}
+        if (!tried && m2 < nearInf && norm2(ref) < nearInf) {{
+            R dc = tchordal(z, ref);
+            if (dc * dc < eps2) {{
+                if (try_cycle(ref, n - nref, z)) {{ tSteps = n; return; }}
+                tKind = 0;
+                tried = true;
+            }}
+        }}
+        if (n == nextReset) {{
+            ref = z; nref = n;
+            nextReset = n < T_MAX_REF_AGE ? 2 * n : n + T_MAX_REF_AGE;
+            tried = false;
+        }}
+    }}
+    tSteps = gIterCap;
+}}
+
+// ---- lyapunov.cpp: sphere_step / lyapunov_orbit for f = N / 1 ----------------------
+#ifdef FP64
+R rlog1p(R x) {{
+    if (abs(x) < R(1e-4)) return x - x * x / R(2) + x * x * x / R(3) - x * x * x * x / R(4);
+    return rlog(R(1) + x);
+}}
+#else
+R rlog1p(R x) {{ return abs(x) < R(1e-4) ? x - x * x / R(2) : log(R(1) + x); }}
+#endif
+int trimmed_degree() {{
+{chr(10).join(trim)}
+    return d;
+}}
+// One step from the chart point (x, recip); returns false at a pole /
+// infinity under the Euclidean metric (escaped). t: the log term.
+bool sphere_step(inout C x, inout bool recip, int d, int metric, out R t) {{
+    C Nv, Np, Dv, Dp;
+    if (!recip) {{
+{chr(10).join("        " + l.strip() for l in pn)}
+        Nv = v; Np = dv;
+        Dv = C(R(1), R(0)); Dp = C(R(0), R(0));
+    }} else {{
+{chr(10).join("        " + l.strip() for l in rn)}
+        Nv = v; Np = dv;
+        // rD(x) = x^d
+        C p = C(R(1), R(0)), pd = C(R(0), R(0));
+        for (int k = 0; k < d && k < 4096; ++k) {{ pd = cmul(pd, x) + p; p = cmul(p, x); }}
+        Dv = p; Dp = pd;
+    }}
+    R n2 = norm2(Nv), d2 = norm2(Dv);
+    C W = cmul(Np, Dv) - cmul(Nv, Dp);
+    R w2 = norm2(W);
+    R x2 = norm2(x);
+    bool ok = true;
+    if (metric == 0) {{
+        t = R(0.5) * rlog(w2) + rlog1p(x2) - rlog(n2 + d2);
+    }} else if (d2 == R(0) || (recip && x2 == R(0))) {{
+        t = R(HUGE);
+        ok = false;
+    }} else {{
+        t = R(0.5) * rlog(w2) - rlog(d2) + (recip ? rlog(x2) : R(0));
+    }}
+    if (n2 <= d2) {{
+        x = C(Nv.x * Dv.x + Nv.y * Dv.y, Nv.y * Dv.x - Nv.x * Dv.y) / d2;
+        recip = false;
+    }} else {{
+        x = C(Dv.x * Nv.x + Dv.y * Nv.y, Dv.y * Nv.x - Dv.x * Nv.y) / n2;
+        recip = true;
+    }}
+    return ok;
+}}
+// lyapunov_orbit: chi over n steps after burn_in. kind: 0 finite, 2
+// superattracting, 3 undefined (NaN).
+R lyapunov_orbit(C z0, int burn, int n, int metric, out int kind) {{
+    kind = 0;
+    int d = trimmed_degree();
+    if (d < 1) {{ kind = 3; return R(0); }}
+    if (burn < 0) burn = 0;
+    if (n <= burn) n = burn + 1;
+    C x; bool recip;
+    R r2 = norm2(z0);
+    if (r2 <= R(1)) {{ x = z0; recip = false; }}
+    else {{ x = C(z0.x, -z0.y) / r2; recip = true; }}
+    R sum = R(0), pre = R(0);
+    int terms = 0, preTerms = 0;
+    bool escaped = false, superA = false;
+    for (int k = 0; k < n && k < 1000000; ++k) {{
+        if (!finite_c(x)) {{ kind = 3; return R(0); }}
+        R t;
+        if (!sphere_step(x, recip, d, metric, t)) {{ escaped = true; break; }}
+        if (!(t == t)) {{ kind = 3; return R(0); }}
+        bool clamped = t < R(LOG_CLAMP);
+        if (clamped) t = R(LOG_CLAMP);
+        if (k >= burn) {{
+            if (clamped) superA = true;
+            sum += t; ++terms;
+        }} else if (!clamped) {{
+            pre += t; ++preTerms;
+        }}
+    }}
+    if (superA) {{ kind = 2; return R(0); }}
+    if (terms == 0 && escaped) {{ sum = pre; terms = preTerms; }}
+    if (terms == 0) {{ kind = 3; return R(0); }}
+    return sum / R(terms);
+}}
+
+// cdx pixel_lyapunov. kind 0 finite-time, 1 exact (cycle), 2 superattracting,
+// 3 undefined; gErr (float32) the bound on chi, gSure whether float32 may keep it.
+uniform int uBurn;
+uniform int uN;
+uniform int uMetric;      // 0 spherical, 1 euclidean
+uniform int uExact;
+bool gSure;
+R pixel_lyapunov(C z0, out int kind, out int period) {{
+    period = 0;
+    gSure = false;
+    gErr = R(1e30);
+    if (uExact != 0) {{
+        track(z0);
+        bool usable = tKind != 0 && tPeriod > 0 && !(tKind == 1 && uMetric == 1);
+        if (usable) {{
+            R lam = cabs(tLam);
+            period = tPeriod;
+            if (lam <= R(T_SUPER)) {{
+                kind = 2;
+#ifndef FP64
+                // float32 cannot resolve |lambda| near 1e-12: only infinity's
+                // exact 0 is sure
+                gSure = tSure && tKind == 1;
+                gErr = R(0);
+#endif
+                return R(0);
+            }}
+            if (lam < R(1)) {{
+                kind = 1;
+#ifndef FP64
+                gSure = tSure && lam > R(1e-6);
+                gErr = tErr;
+#endif
+                return rlog(lam) / R(tPeriod);
+            }}
+            period = 0;
+        }}
+    }}
+    R v = lyapunov_orbit(z0, uBurn, uN, uMetric, kind);   // finite time: never sure in float32
+    return v;
+}}
+"""
+
+
+def lyapunov_julia_source(fp64: bool, nz: int) -> str:
+    """Dynamical-plane Lyapunov chi (cdx render_julia_lyapunov, polynomial).
+    Output (chi hi, kind + 8 period, B, +-(critical + 2)): A's sign is
+    float32's "sure"."""
+    decl, acc = _uniform_complex_array("uCoef", nz, fp64)
+    dr2, er2 = _uniform_real("uR2", fp64)
+    load = "\n".join(f"    gc{k} = uCoefAt({k});" for k in range(nz))
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
+{decl}
+{acc}
+""" + _escape_core(nz, fp64) + _tracker_core(nz, fp64) + f"""
+{dr2}
+out vec4 o;
+void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
+{load}
+    gR2 = {er2};
+    int kind, period;
+    R chi = pixel_lyapunov(pixel_coord(), kind, period);
+    vec4 p = pack_out(chi, float(kind + 8 * period));
+    o = vec4(p.xyz, gSure ? 1.0 : -1.0);
+}}
+""")
+
+
+def lyapunov_parameter_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
+    """Parameter-plane Lyapunov chi (render_parameter_lyapunov) over `nlab`
+    constant critical labels (uniforms, cdx's critical_point_labels order):
+    max / min / per-critical, chosen exactly as cdx does (Max: NaN and -inf
+    lowest; Min: NaN never wins, -inf below everything; the first wins a
+    tie). Output as lyapunov_julia_source, A = +-(k + 2). float32 is sure
+    only if every orbit's decision was, and no other label came within the
+    error bounds of the winner (a near tie could pick another critical
+    point)."""
+    nlab = max(1, nlab)
+    decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
+    decl_l, acc_l = _uniform_complex_array("uLab", nlab, fp64)
+    evals = []
+    for k in range(nlab):
+        evals.append(f"""    R v{k} = R(0); int kd{k} = 3, pe{k} = 0; bool su{k} = true; R er{k} = R(0);
+    if (uCombine != 2 || uIndex == {k}) {{
+        v{k} = pixel_lyapunov(uLabAt({k}), kd{k}, pe{k}); su{k} = gSure; er{k} = gErr;
+    }}""")
+    pick = []
+    for k in range(nlab):
+        pick.append(f"""    if (uCombine == 2 ? uIndex == {k} : true) {{
+        R kmax = kd{k} >= 2 ? -HUGE : v{k};
+        R kmin = kd{k} == 2 ? -HUGE : v{k};
+        bool better = bestK < 0 || (uCombine == 0 ? kmax > bMax
+                                   : (bKind == 3 || (kd{k} != 3 && kmin < bMin)));
+        if (uCombine == 2) better = true;
+        if (better) {{ bestK = {k}; best = v{k}; bKind = kd{k}; bPer = pe{k}; bMax = kmax; bMin = kmin;
+                      bErr = er{k}; }}
+        allSure = allSure && su{k};
+    }}""")
+    gaps = []
+    for k in range(nlab):
+        gaps.append(f"""    if (uCombine != 2 && bestK != {k}) {{
+        R other = uCombine == 0 ? (kd{k} >= 2 ? -HUGE : v{k}) : (kd{k} == 2 ? -HUGE : v{k});
+        R mine = uCombine == 0 ? bMax : bMin;
+        // a near tie could flip in float32; an exact tie at -inf (two sure
+        // escapes) cannot: the first wins in both precisions
+        bool exactTie = kd{k} == 2 && bKind == 2;
+        if (kd{k} != 3 && !exactTie && abs(other - mine) <= R(2) * (er{k} + bErr) + R(1e-6))
+            allSure = false;
+    }}""")
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
+{decl_a}
+{acc_a}
+{decl_l}
+{acc_l}
+""" + _escape_core(nz, fp64, na) + _tracker_core(nz, fp64) + f"""
+uniform int uCombine;     // 0 max, 1 min, 2 per-critical
+uniform int uIndex;
+out vec4 o;
+void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
+    C a = pixel_coord();
+{_coeffs_in_a(nz, na)}
+    set_escape_from_coeffs();
+{chr(10).join(evals)}
+    int bestK = -1, bKind = 3, bPer = 0;
+    R best = R(0), bMax = -HUGE, bMin = HUGE, bErr = R(0);
+    bool allSure = true;
+{chr(10).join(pick)}
+{chr(10).join(gaps)}
+    gErr = bErr;
+    vec4 p = pack_out(best, float(bKind + 8 * bPer));
+    o = vec4(p.xyz, (allSure ? 1.0 : -1.0) * float(bestK + 2));
+}}
+""")
+
+
 VERTEX_SOURCE = """#version 330 core
 // One full-screen triangle from gl_VertexID: no vertex buffers at all.
 void main() {

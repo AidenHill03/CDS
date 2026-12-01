@@ -409,6 +409,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
     t_start = time.perf_counter()
 
     if decision.engine != "cpu" and mode != "parameter_bifurcation":   # that one: via L(a), below
+        gpu_extra = ({"lyapunov": _lyapunov_or_default(lyapunov), "critical_index": critical_index}
+                     if mode in LYAPUNOV_MODES else None)
         try:
             if decision.engine == "gpu32fix":
                 def cpu_pass(mask):
@@ -419,19 +421,19 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                 def gpu64_pass(mask):
                     try:
                         return render_on_gpu(gpu, Decision("gpu64"), plan, mode, viewport, settings,
-                                             strategy, cancel, None, mask)[0]
+                                             strategy, cancel, None, mask, gpu_extra)[0]
                     except (GpuUnavailable, GpuShaderError):
                         return cpu_pass(mask)
 
                 on_gpu = fp64_beats_cpu(gpu)   # the fastest validated float64 path
                 array, gpu_report = render_auto_fixup(
                     lambda: render_on_gpu(gpu, Decision("gpu32"), plan, mode, viewport, settings,
-                                          strategy, cancel, progress),
+                                          strategy, cancel, progress, None, gpu_extra),
                     gpu64_pass if on_gpu else cpu_pass, cancel, on_preview,
                     "GPU" if on_gpu else "CPU")
             else:
                 array, gpu_report = render_on_gpu(gpu, decision, plan, mode, viewport, settings,
-                                                  strategy, cancel, progress)
+                                                  strategy, cancel, progress, None, gpu_extra)
         except (GpuUnavailable, GpuShaderError) as exc:
             # Falls through to the CPU below, keyed and reported as a CPU image.
             decision = Decision("cpu", f"GPU failed: {exc}" if isinstance(exc, GpuShaderError)

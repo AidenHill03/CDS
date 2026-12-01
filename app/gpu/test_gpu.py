@@ -238,6 +238,8 @@ def _labels(mode: str, arr: np.ndarray) -> np.ndarray | None:
         return arr[1] > 0.5
     if mode in ("greens", "parameter_greens"):
         return arr > 0.0
+    if mode in ("lyapunov", "parameter_lyapunov"):   # kind, period, which critical point
+        return (arr[1] * 4096 + arr[2]) * 64 + arr[3]
     return None
 
 
@@ -249,7 +251,7 @@ def _value(mode: str, arr: np.ndarray) -> np.ndarray:
     return arr[0]
 
 
-def auto_display_exact(engine, m, a, vp, st, mode, strategy="slowest", index=0):
+def auto_display_exact(engine, m, a, vp, st, mode, strategy="slowest", index=0, **kw):
     """Auto through render_map (the app's path) against Engine = CPU:
     (label agreement or None, max rel error on kept pixels, max rel error on
     fixed pixels, share of pixels within one colour level, report)."""
@@ -258,18 +260,35 @@ def auto_display_exact(engine, m, a, vp, st, mode, strategy="slowest", index=0):
     from app.settings import Settings
     r = EngineReport()
     out = render_map(m, a, vp, st, mode, strategy=strategy, critical_index=index, engine="auto",
-                     gpu=engine, report=r)
-    cpu = render_map(m, a, vp, st, mode, strategy=strategy, critical_index=index)
+                     gpu=engine, report=r, **kw)
+    cpu = render_map(m, a, vp, st, mode, strategy=strategy, critical_index=index, **kw)
     lo, lc = _labels(mode, out), _labels(mode, cpu)
     agree = None if lo is None else float(np.mean(lo == lc))
     vo, vc = _value(mode, out), _value(mode, cpu)
+    # a count (the smooth escape value) and chi (diverging about 0) are
+    # relative to max(|v|, 1); the potentials and L to |v|
+    floor = 1.0 if mode in ("julia", "parameter", "lyapunov", "parameter_lyapunov") else 1e-300
     with np.errstate(invalid="ignore", divide="ignore"):
-        rel = np.where(vo == vc, 0.0, np.abs(vo - vc) / np.maximum(np.abs(vc), 1e-300))
+        rel = np.where(vo == vc, 0.0, np.abs(vo - vc) / np.maximum(np.abs(vc), floor))
     rel = np.where(np.isnan(vo) & np.isnan(vc), 0.0, rel)
     rel = np.where(np.isnan(rel), np.inf, rel)
     kept = np.ones(vo.shape, bool) if r.mask is None else r.mask == 0
     if mode == "parameter_bifurcation":
         kept = np.zeros(vo.shape, bool)        # float64 everywhere: nothing kept from float32
+    # Labels: identical on every pixel the float32 pass kept. A pixel the
+    # fix-up recomputed carries the fix-up engine's float64 label: the CPU's
+    # own (identical) when the fix-up runs on the CPU; GPU float64's
+    # otherwise, which can differ from cdx's on a long chaotic orbit (two
+    # roundings, neither the true orbit -- measured: z^3 + a, an 800-step
+    # transient into a superattracting cycle that one rounding reaches
+    # within 1000 steps and the other does not). Those are counted.
+    if lo is not None:
+        diff = lo != lc
+        agree_kept = float(np.mean(~diff[kept])) if kept.any() else 1.0
+        fixed_diff = int((diff & ~kept).sum())
+        gpu_fix = r.engine == "gpu32fix" and r.fixup_engine == "GPU"
+        agree = agree_kept if gpu_fix else float(np.mean(~diff))
+        r.fixed_label_diff = fixed_diff
     worst_kept = float(rel[kept].max()) if kept.any() else 0.0
     worst_fixed = float(rel[~kept].max()) if (~kept).any() else 0.0
     s = Settings()
@@ -285,6 +304,9 @@ def _auto_row(name, where, mode, agree, worst_kept, worst_fixed, rgb_ok, r) -> N
     if mode != "parameter_bifurcation":
         ok = ok and r.engine == "gpu32fix"
     lab = "—" if agree is None else f"{100 * agree:.3f} %"
+    extra = getattr(r, "fixed_label_diff", 0)
+    if extra:
+        lab += f" (kept; {extra} fixed pixel(s) carry GPU float64's label, not cdx's)"
     fix = (f"fix-up {100 * r.fixup_fraction:.1f} % on {r.fixup_engine}" if r.engine == "gpu32fix"
            else f"engine {r.engine}")
     check(ok, f"{name} · {where}: labels {lab}, kept max rel {worst_kept:.1e}, "
@@ -329,6 +351,30 @@ def test_parity(engine) -> None:
         for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
                           ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
             _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode))
+
+    print("\n  Auto, Lyapunov chi (orbit tracker on the GPU; same criterion):")
+    from app.lyapunov import LyapunovConfig
+    for name, m, a_, mode, (center, scale), tcenter, cfg, idx in (
+            ("chi, Julia z^2 + (-0.12 + 0.75i)", M, complex(-0.12, 0.75), "lyapunov", (0j, 1.5),
+             complex(0.3, 0.05), LyapunovConfig(), 0),
+            ("chi, Julia, Euclidean", M, complex(-0.12, 0.75), "lyapunov", (0j, 1.5),
+             complex(0.3, 0.05), LyapunovConfig(metric="euclidean"), 0),
+            ("chi, Mandelbrot (max)", M, 0j, "parameter_lyapunov", (complex(-0.75, 0), 1.5),
+             complex(0, 1), LyapunovConfig(), 0),
+            ("chi, z^3 + a", cdx.RationalMap.multibrot(3), 0j, "parameter_lyapunov", (0j, 1.3),
+             complex(0.0, 1.0), LyapunovConfig(), 0),
+            ("chi, 0.5 z^2 + a (non-monic)", nm, 0j, "parameter_lyapunov", (complex(-1.0, 0), 3.0),
+             complex(0.0, 0.5), LyapunovConfig(), 0),
+            ("chi, z^3 - 3z + a (max; two critical points)", cub, 0j, "parameter_lyapunov", (0j, 2.5),
+             complex(-2.0, 2.0), LyapunovConfig(), 0),
+            ("chi, z^3 - 3z + a (min)", cub, 0j, "parameter_lyapunov", (0j, 2.5), complex(-2.0, 2.0),
+             LyapunovConfig(strategy="min"), 0),
+            ("chi, z^3 - 3z + a (per-critical 1)", cub, 0j, "parameter_lyapunov", (0j, 2.5),
+             complex(-2.0, 2.0), LyapunovConfig(strategy="per_critical"), 1)):
+        for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
+                          ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
+            _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode, index=idx,
+                                                             lyapunov=cfg))
 
     print("\n  Long-dwell views at the Mandelbrot boundary (raw engines REPORTED; Auto asserted):")
     for center, scale, it in ((SEAHORSE, 1e-1, 200), (SEAHORSE, 1e-3, 500), (SEAHORSE, None, 500),
