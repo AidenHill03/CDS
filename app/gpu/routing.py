@@ -61,15 +61,18 @@ ENGINE_CHOICES = ("auto", "gpu32", "gpu64", "cpu")
 ENGINE_LABELS = {"auto": "Auto", "gpu32": "GPU float32", "gpu64": "GPU float64", "cpu": "CPU"}
 
 FLOAT32_PIXEL_LIMIT = 2.0 ** -20
+# cdx discovery_budget: Period tracks max(max_iter, burn_in + 2 max_period + extended)
+PERIOD_BUDGET = 500 + 64 + 500 + 64
 PAST_FLOAT32 = "auto: past float32 precision"
 FLOAT64_ONLY = "bifurcation: float64 L"
 
 # Modes with a GPU kernel (step 1 of prompt C: escape / smooth, both planes).
 GPU_MODES = ("julia", "parameter", "greens", "parameter_greens", "parameter_lyapunov_exponent",
-             "lyapunov", "parameter_lyapunov", "targets", "parameter_targets")
+             "lyapunov", "parameter_lyapunov", "targets", "parameter_targets", "basin",
+             "parameter_period")
 # Modes whose pixel is a parameter (the plan is the parameter plane's).
 PARAMETER_GPU_MODES = ("parameter", "parameter_greens", "parameter_lyapunov_exponent",
-                       "parameter_lyapunov", "parameter_targets")
+                       "parameter_lyapunov", "parameter_targets", "parameter_period")
 LYAPUNOV_GPU_MODES = ("lyapunov", "parameter_lyapunov")
 TARGETS_GPU_MODES = ("targets", "parameter_targets")
 
@@ -146,7 +149,7 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
         plan["ok"] = fit and plan["crit_ok"]
         if not plan["ok"]:
             plan["reason"] = plan["reason"] if not fit else "critical points move with a"
-    elif mode in ("parameter_lyapunov", "parameter_targets"):
+    elif mode in ("parameter_lyapunov", "parameter_targets", "parameter_period"):
         # chi per critical LABEL, in cdx's critical_point_labels order: the
         # GPU needs them constant in a (and finite) to pass them as uniforms
         fit = plan["z_terms"] > 0
@@ -166,6 +169,18 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
             plan["reason"] = "critical points move with a"
         plan["ok"] = fit
         plan["lyap_labels"] = labels
+        if mode == "parameter_period" and fit and cdx.relaxed_newton_power_n(rational_map) is not None:
+            plan["ok"], plan["reason"] = False, "relaxed Newton seeds"
+    elif mode == "basin" and plan["ok"]:
+        # the attractors cdx classifies against (session.render_map: complete_attractors)
+        pts, ids = [], []
+        for cyc in cdx.complete_attractors(rational_map, param):
+            for p in cyc.points:
+                pts.append(complex(p))
+                ids.append(int(cyc.id))
+        plan["basin_points"], plan["basin_ids"] = pts, ids
+        if len(pts) > 4 * glsl.MAX_SEEDS:
+            plan["ok"], plan["reason"] = False, "too many attractor points for the GPU kernel"
     return plan
 
 
@@ -375,16 +390,26 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
     u.floats["uDeg"] = float(d)
     u.reals["uInvLogD"] = 1.0 / math.log(d) if d >= 2 else 0.0
     u.reals["uRUser"] = float(plan["r_user"])
+    if mode == "basin":
+        pts = plan["basin_points"]
+        u.reals["uTolOU"] = float(settings.tol)
+        for k, (p, i) in enumerate(zip(pts, plan["basin_ids"])):
+            u.complex_arrays[f"uAtt{k}"] = np.asarray([p if np.isfinite(p) else 0j], dtype=np.complex128)
+            u.floats[f"uAttId{k}"] = float(i)
+    if mode == "parameter_period":
+        u.ints["uMaxIter"] = max(int(settings.max_iter), PERIOD_BUDGET)
     if mode in TARGETS_GPU_MODES:
         u.ints["uDegP"] = int(plan["degree"])
         u.reals["uTolTU"] = float(plan["target_tol"])
         u.reals["uTolOU"] = float(settings.tol)
         for j, v in enumerate(plan["target_values"]):
             u.complex_arrays[f"uTgt{j}"] = np.asarray([v], dtype=np.complex128)
-    if mode in ("julia", "greens", "lyapunov", "targets"):
+    if mode in ("julia", "greens", "lyapunov", "targets", "basin"):
         coeffs = np.asarray(plan["coeffs"], dtype=np.complex128)
         nz = len(coeffs)
-        if mode == "targets":
+        if mode == "basin":
+            source = glsl.basin_source(fp64, nz, tuple(not np.isfinite(p) for p in plan["basin_points"]))
+        elif mode == "targets":
             source = glsl.targets_julia_source(fp64, nz, plan["target_rows"])
         else:
             source = {"julia": glsl.escape_julia_source, "greens": glsl.greens_julia_source,
@@ -403,6 +428,11 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
             u.ints["uStrategy"] = glsl.STRATEGY_CODES.get(strategy, 0)
             u.ints["uUnicritical"] = 1 if plan["unicritical"] else 0
             u.ints["uIndex"] = int(plan["critical_index"])
+        elif mode == "parameter_period":
+            labels = np.asarray(plan["lyap_labels"], dtype=np.complex128)
+            source = glsl.period_source(fp64, nz, na, len(labels))
+            u.complex_arrays["uLab"] = labels
+            u.ints["uIndex"] = min(max(int(extra.get("critical_index", 0)), 0), max(len(labels) - 1, 0))
         elif mode == "parameter_targets":
             source = glsl.targets_parameter_source(fp64, nz, na, plan["target_rows"], plan["seed_kind"])
             u.complex_arrays["uSeed"] = np.asarray([plan["target_seed"]], dtype=np.complex128)
@@ -447,6 +477,15 @@ def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
         return np.zeros((2, res, res)), EngineReport(engine=decision.engine,
                                                      renderer=engine.info.short_renderer,
                                                      labels=zeros, certain=~zeros)
+    if mode == "parameter_period" and not plan["lyap_labels"]:   # undetermined everywhere, as cdx
+        z_ = np.zeros((res, res))
+        return (np.stack([z_, np.ones((res, res)), z_, z_]),
+                EngineReport(engine=decision.engine, renderer=engine.info.short_renderer,
+                             labels=zeros, certain=~zeros))
+    if mode == "basin" and not plan["basin_points"]:   # no attractor: all 0, as cdx
+        return (np.zeros((2, res, res)), EngineReport(engine=decision.engine,
+                                                      renderer=engine.info.short_renderer,
+                                                      labels=zeros, certain=~zeros))
     if mode == "parameter_lyapunov" and not plan["lyap_labels"]:   # undefined everywhere, as cdx
         nan = np.full((res, res), np.nan)
         return (np.stack([nan, np.full((res, res), 3.0), np.zeros((res, res)), np.full((res, res), -1.0)]),
@@ -477,6 +516,20 @@ def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
         return _decode_lyapunov(mode, value, err, flag, a3, report)
     if mode in TARGETS_GPU_MODES:
         return _decode_targets(value, err, flag, a3, report)
+    if mode == "basin":
+        label = rgba[..., 0].astype(np.float64)
+        steps = rgba[..., 1].astype(np.float64)
+        report.labels = label
+        report.certain = a3 > 0.0
+        return np.stack([label, steps]), report
+    if mode == "parameter_period":
+        period = rgba[..., 0].astype(np.float64)
+        flags = np.rint(rgba[..., 1]).astype(np.int64)
+        und, inf, mixed = flags % 2, (flags // 2) % 2, (flags // 4) % 2
+        report.labels = period.astype(np.int64) * 8 + flags
+        report.certain = a3 > 0.0
+        return np.stack([period, und.astype(np.float64), inf.astype(np.float64),
+                         mixed.astype(np.float64)]), report
     with np.errstate(invalid="ignore"):
         if mode in ("julia", "parameter"):
             labels = flag > 0.5
@@ -683,11 +736,14 @@ MODE_FAMILY = {"julia": "escape", "parameter": "escape", "greens": "greens",
                "parameter_greens": "greens", "parameter_lyapunov_exponent": "L",
                "parameter_bifurcation": "L", "lyapunov": "lyapunov",
                "parameter_lyapunov": "lyapunov", "targets": "targets",
-               "parameter_targets": "targets"}
+               "parameter_targets": "targets", "basin": "basin", "parameter_period": "period"}
 MODE_TEST_RES = 48
 # float64 must agree to (nearly) cdx's own digits on (nearly) every pixel;
 # float32 to its own precision -- a broken kernel misses either by far
-MODE_TEST_REL = {True: 1e-6, False: 2e-2}
+# float64 to 1e-12: Mesa llvmpipe's float64 passed a 1e-6 test while its
+# L(a) was 4e-8 off cdx's (CI) -- invisible in most views, but color_L
+# stretches a narrow range and the bifurcation measure divides by h^2.
+MODE_TEST_REL = {True: 1e-12, False: 2e-2}
 MODE_TEST_AGREE = {True: 0.99, False: 0.95}
 
 
@@ -701,10 +757,26 @@ def _mode_test_case(family: str):
         return m, 0j, "parameter_lyapunov_exponent", complex(-0.75, 0.1), 1.4, {}
     if family == "lyapunov":
         return m, 0j, "parameter_lyapunov", complex(-0.75, 0.1), 1.4, {"lyapunov": LyapunovConfig()}
+    if family == "basin":
+        return m, complex(-1.0, 0.0), "basin", 0j, 1.8, {}
+    if family == "period":
+        return m, 0j, "parameter_period", complex(-0.75, 0.1), 1.4, {}
     # Targets: the basilica's 2-cycle and infinity -- cycle pixels exercise
     # the smooth value that broke
     return (m, complex(-1.0, 0.0), "targets", 0j, 1.8,
             {"targets": TargetsConfig(rows=[TargetRow("inf"), TargetRow("0")])})
+
+
+def _mode_test_views(family: str, center: complex, scale: float):
+    """The views a family is tested on: a moderate one, and for L(a) also
+    one just above the float32 threshold near c = i (where llvmpipe's
+    float64 showed)."""
+    views = [cdx.Viewport(center, scale, MODE_TEST_RES)]
+    if family == "L":
+        c = complex(0.0, 1.0)
+        pix = 1.25 * FLOAT32_PIXEL_LIMIT * abs(c)
+        views.append(cdx.Viewport(c, pix * (MODE_TEST_RES - 1) / 2, MODE_TEST_RES))
+    return views
 
 
 def mode_validated(engine: GpuEngine | None, mode: str, fp64: bool) -> bool:
@@ -727,34 +799,44 @@ def mode_validated(engine: GpuEngine | None, mode: str, fp64: bool) -> bool:
         m, a, tmode, center, scale, kw = _mode_test_case(family)
         st = cdx.RenderSettings()
         st.max_iter = 300
-        vp = cdx.Viewport(center, scale, MODE_TEST_RES)
-        cpu = render_map(m, a, vp, st, tmode, **kw)
-        plan = escape_plan(m, a, vp, st, tmode)
-        extra = {}
-        if family == "targets":
-            plan = targets_plan(plan, kw["targets"], a, "julia")
-        if family == "lyapunov":
-            extra = {"lyapunov": kw["lyapunov"], "critical_index": 0}
-        out, _ = render_on_gpu(engine, Decision("gpu64" if fp64 else "gpu32"), plan, tmode, vp, st,
-                               extra=extra)
-        if family == "greens":
-            lo, lc, vo, vc = out > 0, cpu > 0, out, cpu
-        elif family == "L":
-            lo = lc = None
-            vo, vc = out[0], cpu[0]
-        elif family == "lyapunov":
-            lo, lc = out[1] * 4096 + out[2], cpu[1] * 4096 + cpu[2]
-            vo, vc = out[0], cpu[0]
-        else:
-            lo, lc = out[0] * 4096 + out[2], np.asarray(cpu)[0] * 4096 + np.asarray(cpu)[2]
-            vo, vc = out[1], np.asarray(cpu)[1]
-        same = np.ones(vo.shape, bool) if lo is None else (lo == lc)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            rel = np.abs(vo - vc) / np.maximum(np.abs(vc), 1.0)
-        rel = np.where((vo == vc) | (np.isnan(vo) & np.isnan(vc)), 0.0, rel)
-        close = (rel <= MODE_TEST_REL[fp64]) & same
-        ok = float(np.mean(same)) >= MODE_TEST_AGREE[fp64] and float(np.mean(close)) >= MODE_TEST_AGREE[fp64]
+        ok = all(_mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64)
+                 for vp in _mode_test_views(family, center, scale))
     except (GpuUnavailable, GpuShaderError):
         ok = False
     cache[key] = ok
     return ok
+
+
+def _mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64) -> bool:
+    from app.session import render_map
+    cpu = render_map(m, a, vp, st, tmode, **kw)
+    plan = escape_plan(m, a, vp, st, tmode)
+    extra = {}
+    if family == "targets":
+        plan = targets_plan(plan, kw["targets"], a, "julia")
+    if family == "lyapunov":
+        extra = {"lyapunov": kw["lyapunov"], "critical_index": 0}
+    out, _ = render_on_gpu(engine, Decision("gpu64" if fp64 else "gpu32"), plan, tmode, vp, st,
+                           extra=extra)
+    if family in ("basin", "period"):   # labels only (the basin's step count is one)
+        lo = out[0] * 1e6 + out[1] if family == "basin" else out[0] * 8 + out[1] + 2 * out[2] + 4 * out[3]
+        lc = cpu[0] * 1e6 + cpu[1] if family == "basin" else cpu[0] * 8 + cpu[1] + 2 * cpu[2] + 4 * cpu[3]
+        vo = vc = np.zeros(lo.shape)
+    elif family == "greens":
+        lo, lc, vo, vc = out > 0, cpu > 0, out, cpu
+    elif family == "L":
+        lo = lc = None
+        vo, vc = out[0], cpu[0]
+    elif family == "lyapunov":
+        lo, lc = out[1] * 4096 + out[2], cpu[1] * 4096 + cpu[2]
+        vo, vc = out[0], cpu[0]
+    else:
+        lo, lc = out[0] * 4096 + out[2], np.asarray(cpu)[0] * 4096 + np.asarray(cpu)[2]
+        vo, vc = out[1], np.asarray(cpu)[1]
+    same = np.ones(vo.shape, bool) if lo is None else (lo == lc)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rel = np.abs(vo - vc) / np.maximum(np.abs(vc), 1.0)
+    rel = np.where((vo == vc) | (np.isnan(vo) & np.isnan(vc)), 0.0, rel)
+    close = (rel <= MODE_TEST_REL[fp64]) & same
+    return (float(np.mean(same)) >= MODE_TEST_AGREE[fp64]
+            and float(np.mean(close)) >= MODE_TEST_AGREE[fp64])

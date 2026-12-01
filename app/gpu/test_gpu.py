@@ -140,7 +140,7 @@ def test_routing() -> None:
     check(d.engine == "cpu" and d.reason.startswith("no usable GPU"), "no engine: CPU, 'no usable GPU'")
     d = decide("auto", FakeEngine(False, reason="llvmpipe"), "parameter", near, ok_plan)
     check(d == Decision("cpu", "no usable GPU: llvmpipe"), "software GL: 'no usable GPU: llvmpipe'")
-    d = decide("auto", FakeEngine(), "basin", near, None)
+    d = decide("auto", FakeEngine(), "parameter_basin", near, None)
     check(d.engine == "cpu" and "not on the GPU" in d.reason, "an unported mode: CPU, says so")
     d = decide("auto", FakeEngine(), "parameter", near,
                {"ok": False, "reason": "critical points move with a"})
@@ -253,10 +253,16 @@ def _labels(mode: str, arr: np.ndarray) -> np.ndarray | None:
     if mode in ("targets", "parameter_targets"):     # the row (or other / undecided), the period
         a = np.asarray(arr)
         return a[0] * 4096 + a[2]
+    if mode == "basin":                                # the basin and its step count (shading)
+        return arr[0] * 1e6 + arr[1]
+    if mode == "parameter_period":                     # period, undetermined, infinity, mixed
+        return arr[0] * 8 + arr[1] + 2 * arr[2] + 4 * arr[3]
     return None
 
 
 def _value(mode: str, arr: np.ndarray) -> np.ndarray:
+    if mode in ("basin", "parameter_period"):          # no continuous value: labels alone
+        return np.zeros(np.asarray(arr).shape[-2:])
     if mode in ("greens", "parameter_greens"):
         return arr
     if mode == "parameter_bifurcation":
@@ -415,6 +421,19 @@ def test_parity(engine) -> None:
         for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
                           ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
             _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode, targets=cfg))
+    print("\n  Auto, step 3: Basins and Period (labels only; same criterion):")
+    for name, m, a_, mode, (center, scale), tcenter, idx in (
+            ("Basins, basilica", M, complex(-1.0, 0.0), "basin", (0j, 1.8), complex(0.3, 0.05), 0),
+            ("Basins, rabbit", M, complex(-0.12, 0.75), "basin", (0j, 1.5), complex(0.3, 0.05), 0),
+            ("Basins, z^3 + 0.4i", cdx.RationalMap.multibrot(3), complex(0.0, 0.4), "basin", (0j, 1.5),
+             complex(0.3, 0.05), 0),
+            ("Period, Mandelbrot", M, 0j, "parameter_period", (complex(-0.75, 0), 1.5), complex(0, 1), 0),
+            ("Period, z^3 - 3z + a, critical 1", cub, 0j, "parameter_period", (0j, 2.5),
+             complex(-2.0, 2.0), 1)):
+        for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
+                          ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
+            _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode, index=idx))
+
     from app.session import render_map
     r = EngineReport()
     render_map(M, 0j, cdx.Viewport(complex(-0.75, 0), 1.5, 32), st, "parameter_targets", engine="auto",

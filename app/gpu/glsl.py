@@ -1475,6 +1475,156 @@ def targets_parameter_source(fp64: bool, nz: int, na: int, rows: tuple, seed_kin
     return _targets_source(fp64, nz, na, rows, "parameter", seed_kind)
 
 
+# ---- step 3: Basins (dynamical plane) and Period (parameter plane) --------------------
+def basin_source(fp64: bool, nz: int, points: tuple) -> str:
+    """cdx render_basin for a certified polynomial: iterate, and stop at the
+    first step within the orbit tolerance (chordally) of an attractor point
+    -- `points` is the structure, one (is_infinity) per point; their values
+    and cycle ids are uniforms. Output (label, steps, B, +-1 sure).
+    float32 carries a running forward error bound on the orbit and is sure
+    only when the arrival step is clear of the tolerance by more than it,
+    on both sides."""
+    decl, acc = _uniform_complex_array("uCoef", nz, fp64)
+    load = "\n".join(f"    gc{k} = uCoefAt({k});" for k in range(nz))
+    npt = max(1, len(points))
+    pdecl = "\n".join(f"uniform vec2 uAtt{k}H;" + (f"\nuniform vec2 uAtt{k}M;\nuniform vec2 uAtt{k}L;" if fp64 else "")
+                      + f"\nuniform float uAttId{k};" for k in range(npt))
+    pacc = "\n".join((f"C att{k}() {{ return C(uAtt{k}H) + C(uAtt{k}M) + C(uAtt{k}L); }}" if fp64
+                      else f"C att{k}() {{ return uAtt{k}H; }}") for k in range(npt))
+    dtol, etol = _uniform_real("uTolOU", fp64)
+    tests, dists = [], []
+    for k, is_inf in enumerate(points):
+        d = f"R(2) / sqrt(R(1) + norm2(z))" if is_inf else f"tchordal(z, att{k}())"
+        # cdx chordal_distance: a NaN / overflowed z is infinity
+        if is_inf:
+            d = f"(zbad ? R(0) : {d})"
+        else:
+            d = f"(zbad ? R(2) / sqrt(R(1) + norm2(att{k}())) : {d})"
+        tests.append(f"""        R d{k} = {d};
+        dmin = min(dmin, d{k});
+        if (label == 0.0 && d{k} < tol) label = uAttId{k};""")
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
+{decl}
+{acc}
+{pdecl}
+{pacc}
+""" + _escape_core(nz, fp64) + _tracker_core(nz, fp64) + f"""
+{dtol}
+out vec4 o;
+void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
+{load}
+    R tol = {etol};
+    C z = pixel_coord();
+    float label = 0.0;
+    int steps = 0;
+    bool sure = true;
+#ifndef FP64
+    R u = R(UROUND), e = u, dprev = R(1e30);
+#endif
+    for (int n = 0; n < gIterCap; ++n) {{
+#ifndef FP64
+        // the error in units of s = max(|z|, 1), overflow-free (f_scaled):
+        // eps' = s^D / s' (|f'/s^(D-1)| eps + K u (terms + |f|) / s^D)
+        C fs, dfs; R ts, sc;
+        f_scaled(z, fs, dfs, ts, sc);
+        R fa = cabs(fs);
+        R lgs = R({nz - 1}) * log(sc);
+        R ratio = (fa > R(0) && log(fa) + lgs >= R(0)) ? R(1) / fa : exp(lgs);
+        e = ratio * (cabs(dfs) * e + R(4 * {nz} + 8) * u * (ts + fa));
+#endif
+        z = fz(z);
+        steps = n + 1;
+        bool zbad = !(z.x == z.x) || !(z.y == z.y) || !(norm2(z) <= R(1e300));
+        R dmin = R(1e30);
+{chr(10).join(tests)}
+#ifndef FP64
+        // chordal error of z_n: |dz| 2 / (1 + |z|^2) = e s 2 / (1 + |z|^2)
+        R az = cabs(z), s2 = max(az, R(1));
+        R ec = R(2) * e / (az <= R(1) ? R(1) + az * az : az + R(1) / az);
+        if (label != 0.0) {{
+            sure = !zbad && dmin + ec < tol * R(0.999) && dprev - ec > tol * R(1.001);
+            break;
+        }}
+        if (!(ec < tol)) sure = false;    // past here the float32 orbit is not the float64 one
+        dprev = dmin;
+#endif
+        if (label != 0.0) break;
+        if (zbad) break;
+    }}
+#ifndef FP64
+    if (label == 0.0) sure = false;
+#endif
+    o = vec4(label, float(steps), 0.0, sure ? 1.0 : -1.0);
+}}
+""")
+
+
+def period_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
+    """cdx render_parameter_period_orbits (FromMap) for a certified
+    polynomial over `nlab` constant critical labels: track every label's
+    orbit; the selected one's period (0 at infinity), undetermined,
+    infinity, and `mixed` (resolved orbits on different attractors, cdx
+    same_attractor at 1e-6). Output (period, flags, 0, +-1 sure)."""
+    nlab = max(1, nlab)
+    decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
+    decl_l, acc_l = _uniform_complex_array("uLab", nlab, fp64)
+    tracks = "\n".join(f"""    track(uLabAt({k}));
+    int kd{k} = tKind, pe{k} = tPeriod; C xx{k} = tX; bool su{k} = tSure;""" for k in range(nlab))
+    sel = "\n".join(f"    if (uIndex == {k}) {{ sKind = kd{k}; sPer = pe{k}; }}" for k in range(nlab))
+    allsure = " && ".join(f"su{k}" for k in range(nlab))
+    # mixed: the first resolved orbit against every later resolved one
+    mix = []
+    for k in range(nlab):
+        mix.append(f"""    if (kd{k} != 0) {{
+        if (first < 0) {{ first = {k}; fKind = kd{k}; fPer = pe{k}; fX = xx{k}; }}
+        else if (!mixed) {{
+            bool same = kd{k} == fKind && pe{k} == fPer;
+            if (same && kd{k} == 2) {{
+                // cdx same_attractor: some point of the FIRST cycle within 1e-6 of this one's
+                R dm = R(1e30);
+                C c = fX;
+                for (int i = 0; i < fPer && i < 4096; ++i) {{ dm = min(dm, tchordal(c, xx{k})); c = fz(c); }}
+                same = dm < R(1e-6);
+#ifndef FP64
+                if (dm > R(1e-9) && dm < R(1e-3)) mixSure = false;
+#endif
+            }}
+            if (!same) mixed = true;
+        }}
+    }}""")
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
+{decl_a}
+{acc_a}
+{decl_l}
+{acc_l}
+""" + _escape_core(nz, fp64, na) + _tracker_core(nz, fp64) + f"""
+uniform int uIndex;
+out vec4 o;
+void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
+    C a = pixel_coord();
+{_coeffs_in_a(nz, na)}
+    set_escape_from_coeffs();
+{tracks}
+    int sKind = 0, sPer = 0;
+{sel}
+    int first = -1, fKind = 0, fPer = 0;
+    C fX = C(R(0), R(0));
+    bool mixed = false, mixSure = true;
+{chr(10).join(mix)}
+    bool inf = sKind == 1;
+    bool undetermined = sKind == 0;
+    float period = inf ? 0.0 : float(sPer);
+    float flags = (undetermined ? 1.0 : 0.0) + (inf ? 2.0 : 0.0) + (mixed ? 4.0 : 0.0);
+    bool sure = ({allsure}) && mixSure;
+    o = vec4(period, flags, 0.0, sure ? 1.0 : -1.0);
+}}
+""")
+
+
 VERTEX_SOURCE = """#version 330 core
 // One full-screen triangle from gl_VertexID: no vertex buffers at all.
 void main() {

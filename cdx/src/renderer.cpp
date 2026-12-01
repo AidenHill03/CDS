@@ -1985,6 +1985,7 @@ Image Renderer::render_parameter_period_orbits(CriticalPointFamily seed_family, 
         std::vector<Cplx> scratch;
         CompiledMap compiled;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx a = view_.coord(col, row);      // the PIXEL is the parameter
             const std::vector<Cplx> seeds = from_map ? custom->critical_point_labels(a, label_base)
                                                      : tracked_seeds(seed_family, n, a);
@@ -2240,6 +2241,7 @@ Image Renderer::render_basin(const std::vector<Cycle>& cycles, Image* iterations
 
     parallel_columns([&](int col) {
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx c = view_.coord(col, row);
             double zr = c.real(), zi = c.imag();
             double label = 0.0;

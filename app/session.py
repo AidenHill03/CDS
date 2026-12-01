@@ -411,7 +411,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
 
     if decision.engine != "cpu" and mode != "parameter_bifurcation":   # that one: via L(a), below
         gpu_extra = ({"lyapunov": _lyapunov_or_default(lyapunov), "critical_index": critical_index}
-                     if mode in LYAPUNOV_MODES else None)
+                     if mode in LYAPUNOV_MODES else
+                     {"critical_index": critical_index} if mode == "parameter_period" else None)
         try:
             if decision.engine == "gpu32fix":
                 def cpu_pass(mask):
