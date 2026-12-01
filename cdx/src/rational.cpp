@@ -1577,13 +1577,57 @@ bool RationalMap::continue_critical_labels(const CriticalLabelBase& base, Cplx f
     int guard = 0;
     Polynomial numpoly;                 // reused buffer: no allocation per step
     std::vector<Cplx>& num = numpoly.coeffs;
+    std::vector<Cplx> num_p, num_m;                       // velocity guard, below
+    std::vector<double> speed(pts.size());
+    auto eval_num = [&](Cplx at, std::vector<Cplx>& out) {
+        if (base.fast.valid) base.fast.eval(at, out);
+        else out = deriv_numerator_poly(at);
+    };
+    auto horner = [](const std::vector<Cplx>& c, Cplx z, Cplx& v, Cplx& dv) {
+        v = Cplx(0.0, 0.0); dv = Cplx(0.0, 0.0);
+        for (std::size_t k = c.size(); k-- > 0;) { dv = dv * z + v; v = v * z + c[k]; }
+    };
+    bool speed_valid = false;
     while (t < 1.0) {
         if (++guard > 4000 || h < 1e-7) return false;
         const double t1 = std::min(1.0, t + h);
         const double step = t1 - t;
         const Cplx at = from_a + delta * t1;
-        if (base.fast.valid) base.fast.eval(at, num);
-        else num = deriv_numerator_poly(at);
+
+        // VELOCITY GUARD. The end-of-step check below (a point may not move
+        // more than a quarter of its separation) only sees where a step
+        // LANDS: one long step can pass a collision and land each point on
+        // the other's root, close enough to its own old position to pass
+        // (z^3 + a^2 z + a, a* -> -1.13 a*: the whole segment in ONE step,
+        // labels swapped over a wedge no cut ray explains). So the first-
+        // order movement |dz/dt| * step, dz/dt = -delta * N_a(z) / N_z(z) at
+        // the step's start, must also stay within that quarter: steps shrink
+        // with the separation as the segment passes a collision.
+        if (!speed_valid) {
+            const Cplx a0 = from_a + delta * t;
+            const double eps = 1e-6 * std::max(1.0, std::abs(a0));
+            eval_num(a0 + eps, num_p);
+            eval_num(a0 - eps, num_m);
+            eval_num(a0, num);
+            for (std::size_t i = 0; i < pts.size(); ++i) {
+                Cplx vp, dvp, vm, dvm, v0, dv0;
+                horner(num_p, pts[i], vp, dvp);
+                horner(num_m, pts[i], vm, dvm);
+                horner(num, pts[i], v0, dv0);
+                const Cplx na = (vp - vm) / (2.0 * eps);
+                speed[i] = std::abs(dv0) > 0.0 ? std::abs(delta * na / dv0)
+                                               : std::numeric_limits<double>::infinity();
+            }
+            speed_valid = true;
+        }
+        bool slow = true;
+        for (std::size_t i = 0; i < pts.size() && slow; ++i) {
+            const double sep = min_separation(pts, i);
+            if (std::isfinite(sep) && !(speed[i] * step <= 0.25 * sep)) slow = false;
+        }
+        if (!slow) { h *= 0.5; continue; }
+
+        eval_num(at, num);
         if (effective_degree(numpoly) != base.expected_degree) return false;
 
         next.resize(pts.size());
@@ -1610,6 +1654,7 @@ bool RationalMap::continue_critical_labels(const CriticalLabelBase& base, Cplx f
         prev_h = step;
         pts.swap(next);
         t = t1;
+        speed_valid = false;
         h = std::min(0.5, 2.0 * h);
     }
     out = std::move(pts);

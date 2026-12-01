@@ -2303,6 +2303,37 @@ int main() {
         }
     }
 
+    // ---- Labelling: a continuation, not a jump ---------------------------------------
+    // z^3 + a^2 z + a: the critical points are +-i a / sqrt(3), ANALYTIC in a
+    // (the collision at a = 0 is double, no monodromy), so the convention
+    // (continue along a* -> a) gives label 0 = i a / sqrt(3) everywhere. The
+    // continuation once took the whole segment in one Newton step: past the
+    // collision each point landed on the other's root, close enough to its
+    // own old position to pass the quarter-separation check -- labels
+    // swapped over a wedge (a ~ -a*, |a| in [1, 2]) no cut ray explains.
+    std::printf("\ncritical-point labels follow the continuation (no step across a collision):\n");
+    {
+        const RationalMap m = RationalMap::from_expression("z^3 + a^2*z + a", "a", {});
+        const CriticalLabelBase base = m.critical_label_base();
+        const Cplx i(0.0, 1.0);
+        const double s3 = std::sqrt(3.0);
+        const bool base_order = std::abs(base.points[0] - i * base.a_star / s3) < 1e-9;
+        int wrong = 0, total = 0;
+        for (double r : {0.3, 1.0, 1.5, 2.0, 3.0}) {
+            for (int k = 0; k < 72; ++k) {
+                const Cplx a = std::polar(r, 2.0 * std::acos(-1.0) * k / 72.0);
+                const auto lab = m.critical_point_labels(a, base);
+                const Cplx want = (base_order ? i : -i) * a / s3;
+                ++total;
+                if (lab.size() != 2 || std::abs(lab[0] - want) > 1e-8 * std::max(1.0, std::abs(a))) ++wrong;
+            }
+        }
+        char msg[200];
+        std::snprintf(msg, sizeof msg, "z^3 + a^2 z + a: label 0 is the continued root on %d/%d "
+                      "parameters around the double collision", total - wrong, total);
+        check(wrong == 0, msg);
+    }
+
     // ---- NO REGRESSION: a map with no RationalMap behind it degrades honestly -------
     std::printf("\nno RationalMap behind the map: degrades to all-undetermined, never a "
                "fabricated period:\n");
