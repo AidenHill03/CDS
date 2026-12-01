@@ -127,6 +127,13 @@ threaded, ~22× the original MATLAB. pybind11 bindings with zero-copy NumPy and
 GIL released during render. Expression evaluator (`expr.hpp/cpp`) for
 user-typed formulas. Term-based sandbox (`rational.hpp/cpp`) with poles as
 first-class editable objects, plus a serializable family library.
+GPU engine (`app/gpu/`, OpenGL 3.3 through Qt): Auto renders GPU float32
+and recomputes every pixel its error bound can't certify in float64 (GPU
+float64 only where that kernel passed its per-machine validation and beats
+the CPU), so the displayed image matches Engine=CPU. Every escape-type mode
+in both planes, including parameter planes whose critical points move with
+a in closed form (degree <= 3: `glsl._moving_core`). llvmpipe and other
+software GL count as no GPU outside the tests.
 
 Open: wiring `RationalMap` into `Renderer`; a complex polynomial root-finder
 (Durand–Kerner or Aberth) so custom maps get critical points and therefore
