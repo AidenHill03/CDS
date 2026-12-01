@@ -40,9 +40,19 @@ pixel spans about 2^3 float32 ulps of the coordinates in view. That is
 where Basin Lab switched (about 1e-6 relative). The dynamical plane uses the
 same rule.
 
+CRITICAL POINTS THAT MOVE WITH a (step 4a, _moving_plan). The parameter
+plane needs the free critical points at every pixel. Constant ones are
+uniforms. For a polynomial whose f' has degree 1 or 2 in z (degree 2 and 3
+maps) the shader solves them in closed form per pixel, in cdx's label
+order (glsl._moving_core); its float32 error bound enters the value's.
+Everything else that moves -- higher degree, Green's of a cubic (cdx
+follows critical_points(a).front(), not a label), a cubic whose other
+critical point is pre-fixed -- stays on the CPU.
+
 Every request the GPU cannot run (mode not ported, rational map, critical
-points that move with a, no usable GPU, a lost context, a shader that does
-not compile on this driver) renders on the CPU, and the report says why.
+points that move with a beyond step 4a, no usable GPU, a lost context, a
+shader that does not compile on this driver) renders on the CPU, and the
+report says why.
 """
 from __future__ import annotations
 
@@ -171,7 +181,9 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
         plan["lyap_labels"] = labels
         if mode == "parameter_period" and fit and cdx.relaxed_newton_power_n(rational_map) is not None:
             plan["ok"], plan["reason"] = False, "relaxed Newton seeds"
-    elif mode == "basin" and plan["ok"]:
+    if not plan["ok"] and plan.get("reason") in MOVING_REASONS and mode in PARAMETER_GPU_MODES:
+        _moving_plan(rational_map, plan, mode, critical_index)
+    if mode == "basin" and plan["ok"]:
         # the attractors cdx classifies against (session.render_map: complete_attractors)
         pts, ids = [], []
         for cyc in cdx.complete_attractors(rational_map, param):
@@ -182,6 +194,78 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
         if len(pts) > 4 * glsl.MAX_SEEDS:
             plan["ok"], plan["reason"] = False, "too many attractor points for the GPU kernel"
     return plan
+
+
+MOVING_REASONS = ("critical point moves with a", "critical points move with a")
+
+
+def _moving_plan(rational_map: cdx.RationalMap, plan: dict, mode: str, critical_index: int) -> None:
+    """Step 4a: a polynomial whose critical points move with a goes to the
+    GPU when f' has degree 1 or 2 in z (glsl._moving_core solves it per
+    pixel). Sets plan["moving"] = {kind, a_star, arg_star, sign,
+    collisions} and placeholder seed/label lists of the right length, and
+    `ok`; otherwise leaves the plan as it was (CPU, same reason).
+
+    Exactly the critical points cdx would use: every finite critical point
+    is free and tracked (critical_label_base has them all), so the
+    multicritical path's free list, polynomial_lyapunov_exponent's list and
+    the labels are the same points. Green's on the parameter plane follows
+    critical_points(a).front(), which is a labelled choice only when there
+    is one; a cubic with one free tracked point (the other structurally
+    pre-fixed) takes the unicritical path through front() too: both stay on
+    the CPU."""
+    nz, na = int(plan.get("z_terms", 0)), int(plan.get("a_terms", 0))
+    if nz not in (3, 4) or na < 1:
+        return
+    try:
+        base = rational_map.critical_label_base()
+    except Exception:
+        return
+    if base["constant"] or base["closed_form_free"] or len(base["points"]) != nz - 2:
+        return
+    if mode == "parameter_greens" and nz != 3:
+        return
+    if mode == "parameter" and bool(plan.get("unicritical")) != (nz == 3):
+        return
+    coef = np.asarray(plan["coef_in_a"], dtype=np.complex128).reshape(nz, na)
+    poly = [np.polynomial.Polynomial(coef[k]) for k in range(nz)]
+    a_star = complex(base["a_star"])
+    moving = {"kind": glsl.MOVING_LINEAR if nz == 3 else glsl.MOVING_QUADRATIC,
+              "a_star": a_star, "arg_star": 0.0, "sign": 1.0, "collisions": []}
+    if nz == 4:
+        al, be, ga = 3 * poly[3], 2 * poly[2], poly[1]
+        disc = be * be - 4 * al * ga
+        c = disc.coef.copy()
+        scale = max(np.abs(c).max(initial=0.0), 1e-300)
+        nzc = np.nonzero(np.abs(c) > 1e-13 * scale)[0]
+        if len(nzc) == 0:
+            return                               # a double critical point for every a
+        c = c[: nzc[-1] + 1]
+        coll = list(np.polynomial.Polynomial(c).roots()) if len(c) > 1 else []
+        if len(coll) > glsl.MAX_COLLISIONS:
+            plan["reason"] = "too many label collisions for the GPU kernel"
+            return
+        d_star = complex(np.polynomial.Polynomial(c)(a_star))
+        w0 = np.sqrt(d_star)
+        A, B, G = complex(al(a_star)), complex(be(a_star)), complex(ga(a_star))
+        p0, p1 = complex(base["points"][0]), complex(base["points"][1])
+        rp, rm = (-B + w0) / (2 * A), (-B - w0) / (2 * A)
+        sign = 1.0 if abs(rp - p0) <= abs(rm - p0) else -1.0
+        other = rm if sign > 0 else rp
+        if not abs(other - p1) <= 1e-6 * max(1.0, abs(p1)):
+            return                               # not the label base we can reproduce
+        moving.update(arg_star=float(np.angle(d_star)), sign=sign,
+                      collisions=[complex(x) for x in coll])
+    n = nz - 2
+    plan["moving"] = moving
+    plan["seeds"] = [0j] * n
+    plan["all_critical"] = [0j] * n
+    plan["lyap_labels"] = [0j] * n
+    plan["critical_index"] = min(max(int(critical_index), 0), n - 1)
+    plan["unicritical"] = nz == 3
+    plan["ok"], plan["reason"] = True, ""
+    if mode == "parameter_period" and cdx.relaxed_newton_power_n(rational_map) is not None:
+        plan["ok"], plan["reason"] = False, "relaxed Newton seeds"
 
 
 def _expr_value(expr, a: complex) -> complex:
@@ -268,6 +352,7 @@ def targets_plan(plan: dict, targets, param: complex, plane: str) -> dict:
                 plan["ok"], plan["reason"] = False, "no such critical point"
                 return plan
             plan["target_seed"] = labels[idx]
+            plan["target_seed_index"] = idx
     return plan
 
 
@@ -288,7 +373,8 @@ def decide(setting: str, engine: GpuEngine | None, mode: str, viewport: cdx.View
         return Decision("cpu", f"{plan.get('reason') or 'not on the GPU'}: not on the GPU yet")
     if plan is not None and _too_big(plan, mode):
         return Decision("cpu", "map too large for the GPU kernel")
-    fp64_ok = mode_validated(engine, mode, True)          # this kernel, in float64, here
+    moving = bool(plan and plan.get("moving"))
+    fp64_ok = mode_validated(engine, mode, True, moving)  # this kernel, in float64, here
     fast64 = fp64_ok and fp64_beats_cpu(engine)
     if float64_only:
         if setting == "gpu64" and fp64_ok:
@@ -296,7 +382,7 @@ def decide(setting: str, engine: GpuEngine | None, mode: str, viewport: cdx.View
         return Decision("gpu64", FLOAT64_ONLY) if fast64 else Decision("cpu", FLOAT64_ONLY)
     if not self_test(engine, fp64=False):
         return Decision("cpu", "no usable GPU: failed its self-test")
-    if not mode_validated(engine, mode, False):
+    if not mode_validated(engine, mode, False, moving):
         return Decision("cpu", "this mode failed its GPU self-test")
     if setting == "gpu32":
         return Decision("gpu32")
@@ -421,34 +507,44 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
     else:
         nz, na = int(plan["z_terms"]), int(plan["a_terms"])
         u.complex_arrays["uInA"] = np.asarray(plan["coef_in_a"], dtype=np.complex128)
+        mv = plan.get("moving")
+        kind, ncoll = (mv["kind"], len(mv["collisions"])) if mv else (glsl.MOVING_NONE, 0)
+        if mv:
+            u.complex_arrays["uAStar"] = np.asarray([mv["a_star"]], dtype=np.complex128)
+            if ncoll:
+                u.complex_arrays["uColl"] = np.asarray(mv["collisions"], dtype=np.complex128)
+            u.floats["uArgStar"] = float(mv["arg_star"])
+            u.floats["uMovSign"] = float(mv["sign"])
         if mode == "parameter":
             s = np.asarray(plan["seeds"], dtype=np.complex128)
-            source = glsl.escape_parameter_source(fp64, nz, na, len(s))
+            source = glsl.escape_parameter_source(fp64, nz, na, len(s), kind, ncoll)
             u.complex_arrays["uSeed"] = s
             u.ints["uStrategy"] = glsl.STRATEGY_CODES.get(strategy, 0)
             u.ints["uUnicritical"] = 1 if plan["unicritical"] else 0
             u.ints["uIndex"] = int(plan["critical_index"])
         elif mode == "parameter_period":
             labels = np.asarray(plan["lyap_labels"], dtype=np.complex128)
-            source = glsl.period_source(fp64, nz, na, len(labels))
+            source = glsl.period_source(fp64, nz, na, len(labels), kind, ncoll)
             u.complex_arrays["uLab"] = labels
             u.ints["uIndex"] = min(max(int(extra.get("critical_index", 0)), 0), max(len(labels) - 1, 0))
         elif mode == "parameter_targets":
-            source = glsl.targets_parameter_source(fp64, nz, na, plan["target_rows"], plan["seed_kind"])
+            source = glsl.targets_parameter_source(fp64, nz, na, plan["target_rows"], plan["seed_kind"],
+                                                   kind, ncoll)
             u.complex_arrays["uSeed"] = np.asarray([plan["target_seed"]], dtype=np.complex128)
+            u.ints["uSeedIdx"] = int(plan.get("target_seed_index", 0))
         elif mode == "parameter_lyapunov":
             labels = np.asarray(plan["lyap_labels"], dtype=np.complex128)
-            source = glsl.lyapunov_parameter_source(fp64, nz, na, len(labels))
+            source = glsl.lyapunov_parameter_source(fp64, nz, na, len(labels), kind, ncoll)
             u.complex_arrays["uLab"] = labels
             cfg = extra.get("lyapunov")
             u.ints["uCombine"] = glsl.LYAP_COMBINE.get(getattr(cfg, "strategy", "max"), 0)
             u.ints["uIndex"] = min(max(int(extra.get("critical_index", 0)), 0), max(len(labels) - 1, 0))
         elif mode == "parameter_greens":
-            source = glsl.greens_parameter_source(fp64, nz, na)
+            source = glsl.greens_parameter_source(fp64, nz, na, kind)
             u.complex_arrays["uSeed"] = np.asarray([plan["greens_seed"]], dtype=np.complex128)
         else:   # parameter_lyapunov_exponent
             crit = np.asarray(plan["all_critical"], dtype=np.complex128)
-            source = glsl.lyapunov_exponent_source(fp64, nz, na, len(crit))
+            source = glsl.lyapunov_exponent_source(fp64, nz, na, len(crit), kind, ncoll)
             u.complex_arrays["uCrit"] = crit
             u.ints["uNCrit"] = len(crit)
             u.ints["uDegPlan"] = d
@@ -747,9 +843,22 @@ MODE_TEST_REL = {True: 1e-12, False: 2e-2}
 MODE_TEST_AGREE = {True: 0.99, False: 0.95}
 
 
-def _mode_test_case(family: str):
+def _mode_test_case(family: str, moving: bool = False):
     from app.lyapunov import LyapunovConfig
     from app.targets import TargetRow, TargetsConfig
+    if moving:   # step 4a's kernels: critical points solved per pixel
+        cubic = cdx.RationalMap.from_expression("z^3 + a*z + 1", "a", {}, "moving cubic")
+        if family == "greens":
+            quad = cdx.RationalMap.from_expression("z^2 + a*z", "a", {}, "moving quadratic")
+            return quad, 0j, "parameter_greens", complex(1.0, 0.2), 2.6, {}
+        if family == "targets":
+            return (cubic, 0j, "parameter_targets", complex(0.0, 0.1), 2.2,
+                    {"targets": TargetsConfig(seed_kind="critical_point", seed_index=1,
+                                              rows=[TargetRow("inf")])})
+        tmode = {"escape": "parameter", "L": "parameter_lyapunov_exponent",
+                 "lyapunov": "parameter_lyapunov", "period": "parameter_period"}[family]
+        kw = {"lyapunov": LyapunovConfig(strategy="per_critical")} if family == "lyapunov" else {}
+        return cubic, 0j, tmode, complex(0.0, 0.1), 2.2, kw
     m = cdx.RationalMap.mandelbrot()
     if family == "greens":
         return m, complex(-0.12, 0.75), "greens", 0j, 1.5, {}
@@ -779,24 +888,29 @@ def _mode_test_views(family: str, center: complex, scale: float):
     return views
 
 
-def mode_validated(engine: GpuEngine | None, mode: str, fp64: bool) -> bool:
+def mode_validated(engine: GpuEngine | None, mode: str, fp64: bool, moving: bool = False) -> bool:
     """`mode`'s kernel family computed the right answer in this precision
-    on this engine (see above); escape time is self_test's."""
+    on this engine (see above); escape time is self_test's. `moving`: the
+    family's step-4a variant (critical points solved per pixel), validated
+    on its own -- Apple's float64 bug depends on the exact program."""
     if engine is None or not engine.available:
         return False
     if fp64 and not has_fp64(engine):
         return False
     family = MODE_FAMILY.get(mode, "escape")
-    if family == "escape":
+    if family == "escape" and not moving:
         return self_test(engine, fp64)
+    if moving and family == "basin":
+        return False
+    if moving and not self_test(engine, fp64):
+        return False
     cache = engine.__dict__.setdefault("_self_test", {})
-    key = (family, fp64)
+    key = (family, fp64, "moving") if moving else (family, fp64)
     if key in cache:
         return cache[key]
     ok = False
     try:
-        from app.session import render_map
-        m, a, tmode, center, scale, kw = _mode_test_case(family)
+        m, a, tmode, center, scale, kw = _mode_test_case(family, moving)
         st = cdx.RenderSettings()
         st.max_iter = 300
         ok = all(_mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64)
@@ -811,9 +925,12 @@ def _mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64) -> bool:
     from app.session import render_map
     cpu = render_map(m, a, vp, st, tmode, **kw)
     plan = escape_plan(m, a, vp, st, tmode)
+    if not plan.get("ok"):
+        return False
     extra = {}
     if family == "targets":
-        plan = targets_plan(plan, kw["targets"], a, "julia")
+        plan = targets_plan(plan, kw["targets"], a,
+                            "parameter" if tmode == "parameter_targets" else "julia")
     if family == "lyapunov":
         extra = {"lyapunov": kw["lyapunov"], "critical_index": 0}
     out, _ = render_on_gpu(engine, Decision("gpu64" if fp64 else "gpu32"), plan, tmode, vp, st,
@@ -824,6 +941,9 @@ def _mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64) -> bool:
         vo = vc = np.zeros(lo.shape)
     elif family == "greens":
         lo, lc, vo, vc = out > 0, cpu > 0, out, cpu
+    elif family == "escape":
+        lo, lc = out[1], np.asarray(cpu)[1]
+        vo, vc = out[0], np.asarray(cpu)[0]
     elif family == "L":
         lo = lc = None
         vo, vc = out[0], cpu[0]

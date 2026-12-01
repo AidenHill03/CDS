@@ -37,6 +37,15 @@ SMOOTH_EXTRA = 16
 # Auto keeps an escaped float32 pixel only up to this dwell (routing.py);
 # the error bound is not computed past it.
 FIXUP_DWELL = 50
+# step 4a (see _moving_core)
+MOVING_NONE, MOVING_LINEAR, MOVING_QUADRATIC = 0, 1, 2
+MAX_COLLISIONS = 16
+# float32: a seed known only to worse than this (relative) is recomputed. f'
+# vanishes at a critical point, so a seed error delta moves f(c) by about
+# |f''| delta^2 / 2: below sqrt(u) ~ 2.4e-4 that is rounding-sized, and the
+# value's bound carries it anyway (orbit_log_error starts from gSeedRel).
+# What the cut guards is the bounded certificate and the tracker's labels.
+SEED_SURE = 2e-4
 
 
 def split3(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -133,6 +142,19 @@ double rlog(double x) {
 #else
 float rlog(float x) { return flog(x); }
 #endif
+// principal square root (branch cut on the negative real axis), in R
+C csqrt(C z) {
+    R m = max(abs(z.x), abs(z.y));
+    if (!(m > R(0))) return C(R(0), R(0));
+    R t0 = min(abs(z.x), abs(z.y)) / m;
+    R r = m * sqrt(R(1) + t0 * t0);          // |z| without overflow
+    if (z.x >= R(0)) {
+        R t = sqrt(R(0.5) * (r + z.x));
+        return C(t, z.y / (R(2) * t));
+    }
+    R t = sqrt(R(0.5) * (r - z.x));
+    return C(abs(z.y) / (R(2) * t), z.y < R(0) ? -t : t);
+}
 // log|z| without overflowing |z|^2, in R
 R cabs_rlog(C z) {
     R m = max(abs(z.x), abs(z.y));
@@ -208,6 +230,7 @@ C pixel_coord() {{
     int row = uTileOrigin.y + int(gl_FragCoord.y);
     return C({el} + {ep} * R(col), {eb} + {ep} * R(row));
 }}
+R PIXSIZE() {{ return {ep}; }}
 """
 
 
@@ -225,12 +248,12 @@ def _escape_core(nz: int, fp64: bool, na: int = 1) -> str:
     precision against cdx before offering it."""
     tol = "1e-13" if fp64 else "1e-6"
     D = nz - 1
-    scaled = [f"    fs = gc{D};", f"    dfs = C(R({D}), R(0)) * gc{D};", f"    ts = sqrt(norm2(gc{D}));"]
+    scaled = [f"    fs = gc{D};", f"    dfs = R({D}) * gc{D};", f"    ts = sqrt(norm2(gc{D}));"]
     for k in range(D - 1, -1, -1):
         scaled.append("    p *= inv;")
         scaled.append(f"    fs = cmul(fs, w) + gc{k} * p;")
         if k >= 1:
-            scaled.append(f"    dfs = cmul(dfs, w) + C(R({k}), R(0)) * gc{k} * p;")
+            scaled.append(f"    dfs = cmul(dfs, w) + R({k}) * gc{k} * p;")
         scaled.append(f"    ts = ts * aw + sqrt(norm2(gc{k})) * p;")
     pad = "4e-16" if fp64 else "2.4e-7"
     dr, er = _uniform_real("uRUser", fp64)
@@ -302,9 +325,10 @@ void f_scaled(C z, out C fs, out C dfs, out R ts, out R sc) {{
 // float32 orbit leave the float64 one. logN: log|z_N|, overflow-free.
 // Every loop is bounded.
 #define ERR_K {err_k}.0
+R gSeedRel = R(0);         // a critical seed's own relative error (moving_critical), else 0
 R orbit_log_error(C z, int N, out R logN) {{
     R u = R(UROUND);
-    R rho = u;
+    R rho = u + gSeedRel;
     logN = cabs_rlog(z);
     for (int k = 0; k < N && k < 4096; ++k) {{
         C fs, dfs; R ts, sc;
@@ -546,13 +570,16 @@ void main() {{
 STRATEGY_CODES = {"slowest": 0, "fastest": 1, "per_critical": 2}
 
 
-def escape_parameter_source(fp64: bool, nz: int, na: int, ns: int) -> str:
+def escape_parameter_source(fp64: bool, nz: int, na: int, ns: int, moving: int = MOVING_NONE,
+                            ncoll: int = 0) -> str:
     """Parameter plane, certified polynomial: render_parameter_polynomial's
-    unicritical and multicritical paths over `ns` constant critical seeds.
+    unicritical and multicritical paths over `ns` critical seeds -- constant
+    (uniforms) or, `moving`, solved per pixel (_moving_core; the symmetric
+    strategies merge two within 1e-4, as distinct_critical_points).
     Output (value, escaped, 0, 1)."""
     ns = max(1, ns)
     decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
-    decl_s, acc_s = _uniform_complex_array("uSeed", ns, fp64)
+    decl_s, acc_s = _uniform_complex_array("uSeed", ns, fp64) if not moving else ("", "")
     coeffs = []
     for k in range(nz):   # PolyCoeffsInA::eval: Horner in a
         coeffs.append(f"    gc{k} = C(R(0), R(0));")
@@ -570,7 +597,7 @@ def escape_parameter_source(fp64: bool, nz: int, na: int, ns: int) -> str:
 {acc_a}
 {decl_s}
 {acc_s}
-""" + _escape_core(nz, fp64, na) + f"""
+""" + _escape_core(nz, fp64, na) + _moving_core(nz, na, fp64, moving, ncoll, ("uSeed",)) + f"""
 uniform int uStrategy;      // 0 slowest, 1 fastest, 2 per-critical (ignored when unicritical)
 uniform int uUnicritical;
 uniform int uIndex;
@@ -580,6 +607,8 @@ void main() {{
     gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();     // the PIXEL is the parameter
 {chr(10).join(coeffs)}
+{_moving_call(moving)}
+{"    if (uStrategy != 2 && gMovNear) gMov1 = gMov0;" if moving else ""}
     set_escape_from_coeffs();
     R outv = R(0), v;
     R errAcc = R(0);           // the bound over the orbits the value came from
@@ -605,11 +634,144 @@ void main() {{
         pxEsc = e;
         cert = !e && converged_cycle(gLast);
     }}
+    if (!gSeedSure) {{ errAcc = R(1e30); cert = false; }}
     gErr = errAcc;
     vec4 p = pack_out(outv, pxEsc ? 1.0 : 0.0);
     o = vec4(p.xyz, !pxEsc && cert ? 1.0 : 0.0);   // A: certified bounded
 }}
 """)
+
+
+# ---- step 4a: critical points that move with a, in closed form ---------------------
+# A certified polynomial of degree 2 (f' linear in z) or 3 (f' quadratic)
+# whose critical points depend on the pixel's a: solved per pixel instead
+# of passed as uniforms. MOVING_LINEAR: the one root of f'. MOVING_QUADRATIC:
+# the two roots of f' = al z^2 + be z + ga (stable quadratic formula), in
+# cdx's LABEL order (RationalMap::critical_point_labels): label 0 is the
+# root (-be + w) / (2 al) with w the square root of the discriminant
+# D(a) = be^2 - 4 al ga CONTINUED along the segment a* -> a. D is a
+# polynomial in a with roots c_j (the collisions, uniforms, with
+# multiplicity), so its argument changes along that segment by exactly
+# sum_j arg((a - c_j) / (a* - c_j)), each term in (-pi, pi] -- the jump is
+# on the ray from c_j pointing away from a*, the cut app/label_cuts.py
+# draws. That sum need only be good to a fraction of pi/2: it picks which of
+# +-sqrt(D) (computed in R) is the continued one. The branch side itself
+# comes from the sign of Im((a - c_j) conj(a* - c_j)), computed in R.
+
+
+def _moving_core(nz: int, na: int, fp64: bool, moving: int, ncoll: int,
+                 names: tuple = ()) -> str:
+    """moving_critical(a) -- sets gMov0, gMov1 (label order), gMovNear (the
+    two within distinct_critical_points' 1e-4), gSeedRel (their float32
+    error bound, relative, which orbit_log_error starts from) and gSeedSure
+    (float32: both seeds known to SEED_SURE, and the pixel more than 3 px
+    from every label cut) -- and, for each of `names`, the accessor
+    `<name>At(i)` the kernel reads its critical points through
+    ("pick:uSeed", Targets: uSeedAt reads label uSeedIdx)."""
+    if moving == MOVING_NONE:
+        return "bool gSeedSure = true;\n"
+    decl_s, acc_s = _uniform_complex_array("uAStar", 1, fp64)
+    decl_c, acc_c = _uniform_complex_array("uColl", ncoll, fp64) if ncoll else ("", "")
+    # |coefficient| majorants at |a|: sum_j |c_kj| |a|^j, for the rounding of gc_k
+    maj = []
+    for k in (1, 2, 3)[: nz - 1]:
+        maj.append(f"    R gm{k} = R(0);")
+        for j in range(na - 1, -1, -1):
+            maj.append(f"    gm{k} = gm{k} * aa + cabs(uInAAt({k * na + j}));")
+    seed_k = 2 * na + 10
+    if moving == MOVING_LINEAR:
+        solve = f"""    C be = R(2) * gc2, ga = gc1;
+    gMov0 = cdiv(-ga, be);
+    gMov1 = gMov0;
+    gMovNear = true;
+    R ar = cabs(gMov0);
+    C q = cmul(be, gMov0) + ga;
+    R size = (R(2) * gm2 * ar + gm1) * R({seed_k}) * R(UROUND);
+    R dq = cabs(be);
+    gSeedRel = dq > R(0) ? (cabs(q) + size) / dq / max(ar, R(1)) : R(1e30);"""
+    else:
+        angle = "\n".join(f"""    {{
+        C c = uCollAt({j});
+        C dd = uAStarAt(0) - c;
+        C w = cmul(a - c, C(dd.x, -dd.y));        // (a - c) conj(a* - c)
+        th += atan(float(w.y), float(w.x));
+#ifndef FP64
+        R dl = cabs(dd);
+        if (dl > R(0)) {{                       // distance to the cut ray c - s (a* - c), s >= 0
+            C v = -w / dl;                        // along the ray: v.x >= 0
+            R dist = v.x >= R(0) ? abs(v.y) : cabs(a - c);
+            if (dist < R(3) * PIXSIZE()) gSeedSure = false;
+        }}
+#endif
+    }}""" for j in range(ncoll))
+        solve = f"""    C al = R(3) * gc3, be = R(2) * gc2, ga = gc1;
+    C D = cmul(be, be) - R(4) * cmul(al, ga);
+    C sq = csqrt(D);
+    float th = uArgStar;
+{angle}
+    R sm = max(abs(sq.x), abs(sq.y));
+    vec2 sn = sm > R(0) ? vec2(sq / sm) : vec2(1.0, 0.0);
+    float dotv = sn.x * cos(0.5 * th) + sn.y * sin(0.5 * th);
+    C w = (dotv >= 0.0 ? R(uMovSign) : -R(uMovSign)) * sq;
+    if (be.x * w.x + be.y * w.y <= R(0)) {{   // -be + w without cancellation
+        C s = w - be;
+        gMov0 = cdiv(s, R(2) * al);
+        gMov1 = cdiv(R(2) * ga, s);
+    }} else {{
+        C s = -be - w;
+        gMov1 = cdiv(s, R(2) * al);
+        gMov0 = cdiv(R(2) * ga, s);
+    }}
+    R m0 = cabs(gMov0), m1 = cabs(gMov1);
+    gMovNear = cabs(gMov0 - gMov1) < R(1e-4) * max(R(1), max(m0, m1));
+    // Newton inclusion: a root of the quadratic lies within 2 |q(r)| / |q'(r)|
+    // of r; q(r) also carries its own and the coefficients' rounding
+    gSeedRel = max(seed_rel(gMov0, al, be, ga, gm3, gm2, gm1),
+                   seed_rel(gMov1, al, be, ga, gm3, gm2, gm1));"""
+    acc = []
+    for name in names:
+        if name == "pick:uSeed":
+            acc.append("uniform int uSeedIdx;\nC uSeedAt(int i) { return uSeedIdx == 0 ? gMov0 : gMov1; }")
+        else:
+            acc.append(f"C {name}At(int i) {{ return i == 0 ? gMov0 : gMov1; }}")
+    return f"""
+// ---- critical points that move with a (step 4a, see glsl._moving_core) ----
+{decl_s}
+{acc_s}
+{decl_c}
+{acc_c}
+uniform float uArgStar;    // arg D(a*)
+uniform float uMovSign;    // +-1: which sign of the continued sqrt(D) is label 0 at a*
+C gMov0, gMov1;            // the critical points at this pixel, label order
+bool gMovNear = false;
+bool gSeedSure = true;
+R seed_rel(C r, C al, C be, C ga, R m3, R m2, R m1) {{
+    R ar = cabs(r);
+    if (!(ar <= HUGE)) return R(1e30);
+    C q = cmul(cmul(al, r) + be, r) + ga;
+    C dq = R(2) * cmul(al, r) + be;
+    R size = (R(3) * m3 * ar * ar + R(2) * m2 * ar + m1) * R({seed_k}) * R(UROUND);
+    R dqa = cabs(dq);
+    if (!(dqa > R(0))) return R(1e30);
+    return R(2) * (cabs(q) + size) / dqa / max(ar, R(1));
+}}
+void moving_critical(C a) {{
+    R aa = cabs(a);
+{chr(10).join(maj)}
+{solve}
+#ifdef FP64
+    gSeedRel = R(0);
+    gSeedSure = true;
+#else
+    if (!(gSeedRel <= R({SEED_SURE}))) gSeedSure = false;
+#endif
+}}
+{chr(10).join(acc)}
+"""
+
+
+def _moving_call(moving: int) -> str:
+    return "    moving_critical(a);" if moving else ""
 
 
 def _coeffs_in_a(nz: int, na: int) -> str:
@@ -651,33 +813,37 @@ void main() {{
 """)
 
 
-def greens_parameter_source(fp64: bool, nz: int, na: int) -> str:
+def greens_parameter_source(fp64: bool, nz: int, na: int, moving: int = MOVING_NONE) -> str:
     """Parameter-plane Green's, certified polynomial (render_parameter_greens_
-    polynomial): one critical orbit, uSeed[0]. Output as greens_julia_source."""
+    polynomial): one critical orbit, uSeed[0] (or the one moving critical
+    point of a quadratic). Output as greens_julia_source."""
     decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
-    decl_s, acc_s = _uniform_complex_array("uSeed", 1, fp64)
+    decl_s, acc_s = _uniform_complex_array("uSeed", 1, fp64) if not moving else ("", "")
     return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + f"""
 {decl_a}
 {acc_a}
 {decl_s}
 {acc_s}
-""" + _escape_core(nz, fp64, na) + f"""
+""" + _escape_core(nz, fp64, na) + _moving_core(nz, na, fp64, moving, 0, ("uSeed",)) + f"""
 out vec4 o;
 void main() {{
     gSkip = masked_out();
     gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();
 {_coeffs_in_a(nz, na)}
+{_moving_call(moving)}
     set_escape_from_coeffs();
     R num; int n;
     bool esc = greens_orbit(uSeedAt(0), num, n);
+    if (!gSeedSure) gErr = R(1e30);
     vec4 p = pack_out(num, esc ? 1.0 : 0.0);
-    o = vec4(p.x, p.y, p.z, esc ? float(n) : (converged_cycle(gLast) ? -1.0 : 0.0));
+    o = vec4(p.x, p.y, p.z, esc ? float(n) : (gSeedSure && converged_cycle(gLast) ? -1.0 : 0.0));
 }}
 """)
 
 
-def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int) -> str:
+def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int, moving: int = MOVING_NONE,
+                             ncoll: int = 0) -> str:
     """L(a) for a polynomial, exactly (cdx polynomial_lyapunov_exponent):
     log d + sum over the finite critical points (with multiplicity, constant
     in a: uniforms) of G(c_j), each orbit followed until |z| > 1e20 or for
@@ -687,7 +853,7 @@ def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int) -> str:
     bounded without a certificate."""
     ncrit = max(1, ncrit)
     decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
-    decl_c, acc_c = _uniform_complex_array("uCrit", ncrit, fp64)
+    decl_c, acc_c = _uniform_complex_array("uCrit", ncrit, fp64) if not moving else ("", "")
     dlogd, elogd = _uniform_real("uLogD", fp64)
     far2 = "1e40lf" if fp64 else "1e30"
     crit = "\n".join(f"""    {{
@@ -733,7 +899,7 @@ def lyapunov_exponent_source(fp64: bool, nz: int, na: int, ncrit: int) -> str:
 {decl_c}
 {acc_c}
 {dlogd}
-""" + _escape_core(nz, fp64, na) + f"""
+""" + _escape_core(nz, fp64, na) + _moving_core(nz, na, fp64, moving, ncoll, ("uCrit",)) + f"""
 uniform int uNCrit;
 uniform int uDegPlan;      // the plan's degree: L = log d exactly needs uLogD
 R dpow(R x, int n) {{ R r = R(1); for (int i = 0; i < n; ++i) r *= x; return r; }}
@@ -743,6 +909,7 @@ void main() {{
     gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();
 {_coeffs_in_a(nz, na)}
+{_moving_call(moving)}
     // polynomial_lyapunov_exponent: trimmed degree, offset, certified rho
     // (polynomial_escape_radius: no user floor)
     int d; R lead;
@@ -760,6 +927,7 @@ void main() {{
     R err = R(0);              // float32: the bound on L's error (orbit_log_error)
 {crit}
     R L = logd + sum;
+    if (!gSeedSure) {{ certified = false; dwell = 1e9; err = R(1e30); }}
     gErr = err + R(8) * R(UROUND) * abs(L);
     vec4 p = pack_out(L, 1.0);
     o = vec4(p.x, p.y, p.z, certified ? -1.0 : dwell);
@@ -786,10 +954,10 @@ def _tracker_core(nz: int, fp64: bool) -> str:
     separated, its multiplier's error bound small -- else the float64 fix-up
     recomputes it (app/gpu/routing.py)."""
     D = nz - 1
-    d1 = ([f"    C acc = C(R({D}), R(0)) * gc{D};"] if D >= 1 else ["    C acc = C(R(0), R(0));"])
-    d1 += [f"    acc = cmul(acc, z) + C(R({k}), R(0)) * gc{k};" for k in range(D - 1, 0, -1)]
-    d2 = ([f"    C acc = C(R({D * (D - 1)}), R(0)) * gc{D};"] if D >= 2 else ["    C acc = C(R(0), R(0));"])
-    d2 += [f"    acc = cmul(acc, z) + C(R({k * (k - 1)}), R(0)) * gc{k};" for k in range(D - 1, 1, -1)]
+    d1 = ([f"    C acc = R({D}) * gc{D};"] if D >= 1 else ["    C acc = C(R(0), R(0));"])
+    d1 += [f"    acc = cmul(acc, z) + R({k}) * gc{k};" for k in range(D - 1, 0, -1)]
+    d2 = ([f"    C acc = R({D * (D - 1)}) * gc{D};"] if D >= 2 else ["    C acc = C(R(0), R(0));"])
+    d2 += [f"    acc = cmul(acc, z) + R({k * (k - 1)}) * gc{k};" for k in range(D - 1, 1, -1)]
     # Reciprocal chart: rN(x) = sum_k gc_(d-k) x^k for the TRIMMED degree d
     # (lyapunov.cpp SphereFraction::assign), by Horner from gc0 upward.
     rn = [f"    C v = gc0, dv = C(R(0), R(0));"]
@@ -1138,7 +1306,8 @@ void main() {{
 """)
 
 
-def lyapunov_parameter_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
+def lyapunov_parameter_source(fp64: bool, nz: int, na: int, nlab: int, moving: int = MOVING_NONE,
+                              ncoll: int = 0) -> str:
     """Parameter-plane Lyapunov chi (render_parameter_lyapunov) over `nlab`
     constant critical labels (uniforms, cdx's critical_point_labels order):
     max / min / per-critical, chosen exactly as cdx does (Max: NaN and -inf
@@ -1149,7 +1318,7 @@ def lyapunov_parameter_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
     point)."""
     nlab = max(1, nlab)
     decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
-    decl_l, acc_l = _uniform_complex_array("uLab", nlab, fp64)
+    decl_l, acc_l = _uniform_complex_array("uLab", nlab, fp64) if not moving else ("", "")
     evals = []
     for k in range(nlab):
         evals.append(f"""    R v{k} = R(0); int kd{k} = 3, pe{k} = 0; bool su{k} = true; R er{k} = R(0);
@@ -1184,7 +1353,8 @@ def lyapunov_parameter_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
 {acc_a}
 {decl_l}
 {acc_l}
-""" + _escape_core(nz, fp64, na) + _tracker_core(nz, fp64) + f"""
+""" + _escape_core(nz, fp64, na) + _moving_core(nz, na, fp64, moving, ncoll, ("uLab",))
+            + _tracker_core(nz, fp64) + f"""
 uniform int uCombine;     // 0 max, 1 min, 2 per-critical
 uniform int uIndex;
 out vec4 o;
@@ -1193,6 +1363,7 @@ void main() {{
     gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();
 {_coeffs_in_a(nz, na)}
+{_moving_call(moving)}
     set_escape_from_coeffs();
 {chr(10).join(evals)}
     int bestK = -1, bKind = 3, bPer = 0;
@@ -1200,6 +1371,7 @@ void main() {{
     bool allSure = true;
 {chr(10).join(pick)}
 {chr(10).join(gaps)}
+    allSure = allSure && gSeedSure;
     gErr = bErr;
     vec4 p = pack_out(best, float(bKind + 8 * bPer));
     o = vec4(p.xyz, (allSure ? 1.0 : -1.0) * float(bestK + 2));
@@ -1418,7 +1590,8 @@ void classify(C c0) {{
 """
 
 
-def _targets_source(fp64: bool, nz: int, na: int, rows: tuple, plane: str, seed_kind: int) -> str:
+def _targets_source(fp64: bool, nz: int, na: int, rows: tuple, plane: str, seed_kind: int,
+                    moving: int = MOVING_NONE, ncoll: int = 0) -> str:
     dtol, etol = _uniform_real("uTolTU", fp64)
     dto, eto = _uniform_real("uTolOU", fp64)
     common = f"""
@@ -1438,18 +1611,20 @@ R uTolO() {{ return {eto}; }}
     gR2 = {er2}; gOffset = {eoff}; gLogLead = {ell};
     C c0 = pixel_coord();"""
         tail_decl = f"{dr2}\n{doff}\n{dll}\n"
-        core = _escape_core(nz, fp64)
+        core = _escape_core(nz, fp64) + _moving_core(nz, 1, fp64, MOVING_NONE, 0)
     else:
         decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
-        decl_s, acc_s = _uniform_complex_array("uSeed", 1, fp64)
+        mv = moving if seed_kind != 0 else MOVING_NONE   # an expression seed needs no critical point
+        decl_s, acc_s = _uniform_complex_array("uSeed", 1, fp64) if not mv else ("", "")
         head = f"{decl_a}\n{acc_a}\n{decl_s}\n{acc_s}\n"
         seed = "uSeedAt(0)" if seed_kind != 2 else "fz(uSeedAt(0))"
         setup = f"""    C a = pixel_coord();
 {_coeffs_in_a(nz, na)}
+{_moving_call(mv)}
     set_escape_from_coeffs();
     C c0 = {seed};"""
         tail_decl = ""
-        core = _escape_core(nz, fp64, na)
+        core = _escape_core(nz, fp64, na) + _moving_core(nz, na, fp64, mv, ncoll, ("pick:uSeed",))
     return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + head + core + common
             + _tracker_core(nz, fp64) + _targets_core(nz, fp64, rows) + f"""
 {tail_decl}
@@ -1461,6 +1636,7 @@ void main() {{
     gSure = false; gErr = R(1e30);
     gLogTolO = rlog(uTolO());
     classify(c0);
+    gSure = gSure && gSeedSure;
     vec4 p = pack_out(gSmooth, float(gLabel + 2) + 32.0 * (gConflict ? 1.0 : 0.0) + 64.0 * float(gPeriod2));
     o = vec4(p.xyz, gSure ? 1.0 : -1.0);
 }}
@@ -1471,8 +1647,9 @@ def targets_julia_source(fp64: bool, nz: int, rows: tuple) -> str:
     return _targets_source(fp64, nz, 1, rows, "julia", 0)
 
 
-def targets_parameter_source(fp64: bool, nz: int, na: int, rows: tuple, seed_kind: int) -> str:
-    return _targets_source(fp64, nz, na, rows, "parameter", seed_kind)
+def targets_parameter_source(fp64: bool, nz: int, na: int, rows: tuple, seed_kind: int,
+                             moving: int = MOVING_NONE, ncoll: int = 0) -> str:
+    return _targets_source(fp64, nz, na, rows, "parameter", seed_kind, moving, ncoll)
 
 
 # ---- step 3: Basins (dynamical plane) and Period (parameter plane) --------------------
@@ -1561,7 +1738,8 @@ void main() {{
 """)
 
 
-def period_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
+def period_source(fp64: bool, nz: int, na: int, nlab: int, moving: int = MOVING_NONE,
+                  ncoll: int = 0) -> str:
     """cdx render_parameter_period_orbits (FromMap) for a certified
     polynomial over `nlab` constant critical labels: track every label's
     orbit; the selected one's period (0 at infinity), undetermined,
@@ -1569,7 +1747,7 @@ def period_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
     same_attractor at 1e-6). Output (period, flags, 0, +-1 sure)."""
     nlab = max(1, nlab)
     decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
-    decl_l, acc_l = _uniform_complex_array("uLab", nlab, fp64)
+    decl_l, acc_l = _uniform_complex_array("uLab", nlab, fp64) if not moving else ("", "")
     tracks = "\n".join(f"""    track(uLabAt({k}));
     int kd{k} = tKind, pe{k} = tPeriod; C xx{k} = tX; bool su{k} = tSure;""" for k in range(nlab))
     sel = "\n".join(f"    if (uIndex == {k}) {{ sKind = kd{k}; sPer = pe{k}; }}" for k in range(nlab))
@@ -1599,7 +1777,8 @@ def period_source(fp64: bool, nz: int, na: int, nlab: int) -> str:
 {acc_a}
 {decl_l}
 {acc_l}
-""" + _escape_core(nz, fp64, na) + _tracker_core(nz, fp64) + f"""
+""" + _escape_core(nz, fp64, na) + _moving_core(nz, na, fp64, moving, ncoll, ("uLab",))
+            + _tracker_core(nz, fp64) + f"""
 uniform int uIndex;
 out vec4 o;
 void main() {{
@@ -1607,6 +1786,7 @@ void main() {{
     gIterCap = gSkip ? 1 : uMaxIter;
     C a = pixel_coord();
 {_coeffs_in_a(nz, na)}
+{_moving_call(moving)}
     set_escape_from_coeffs();
 {tracks}
     int sKind = 0, sPer = 0;
@@ -1619,7 +1799,7 @@ void main() {{
     bool undetermined = sKind == 0;
     float period = inf ? 0.0 : float(sPer);
     float flags = (undetermined ? 1.0 : 0.0) + (inf ? 2.0 : 0.0) + (mixed ? 4.0 : 0.0);
-    bool sure = ({allsure}) && mixSure;
+    bool sure = ({allsure}) && mixSure && gSeedSure;
     o = vec4(period, flags, 0.0, sure ? 1.0 : -1.0);
 }}
 """)

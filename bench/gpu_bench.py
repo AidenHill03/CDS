@@ -13,7 +13,8 @@ between the two; past the float32 limit, that float64 engine alone.
 
 Cases (prompt C): Mandelbrot at the default view and at zoom 1e-4, a
 degree-6 rational family (CPU only: the GPU kernels are for certified
-polynomials), Lyapunov, and every other mode ported in steps 2-3. The
+polynomials), Lyapunov, every other mode ported in steps 2-3, and a cubic
+whose critical points move with a (step 4a). The
 degree-6 multibrot (polynomial) is timed as the GPU's degree-6 case.
 
 Needs a display (an OpenGL 3.3 core context): not QT_QPA_PLATFORM=offscreen.
@@ -56,6 +57,7 @@ def cases():
     m = cdx.RationalMap.mandelbrot()
     seahorse = complex(-0.743643887037151, 0.131825904205330)
     rational6 = cdx.RationalMap.from_expression("(z^6 + a)/(z^5 - 1)", "a", {}, "rational6")
+    moving = cdx.RationalMap.from_expression("z^3 + a*z + 1", "a", {}, "moving cubic")   # step 4a
     return [
         # (name, map, a, mode, centre, scale, max_iter, render_map keywords)
         ("Mandelbrot, default view", m, 0j, "parameter", complex(-0.75, 0), 1.5, 500, {}),
@@ -73,6 +75,12 @@ def cases():
          {"targets": legacy_preset()}),
         ("Basins, Julia z² − 1", m, complex(-1.0, 0), "basin", 0j, 1.8, 500, {}),
         ("Period, Mandelbrot", m, 0j, "parameter_period", complex(-0.75, 0), 1.5, 500, {}),
+        ("z³ + az + 1, slowest (moving critical points)", moving, 0j, "parameter", complex(0, 0.1), 2.2,
+         500, {}),
+        ("L(a), z³ + az + 1", moving, 0j, "parameter_lyapunov_exponent", complex(0, 0.1), 2.2, 500, {}),
+        ("Lyapunov χ, z³ + az + 1 (max)", moving, 0j, "parameter_lyapunov", complex(0, 0.1), 2.2, 500,
+         {"lyapunov": LyapunovConfig()}),
+        ("Period, z³ + az + 1", moving, 0j, "parameter_period", complex(0, 0.1), 2.2, 500, {}),
         ("degree-6 rational (z⁶ + a)/(z⁵ − 1)", rational6, 0j, "parameter", 0j, 2.0, 200, {}),
     ]
 

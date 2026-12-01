@@ -428,7 +428,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                         return cpu_pass(mask)
 
                 # the fastest float64 path validated for THIS kernel family
-                on_gpu = fp64_beats_cpu(gpu) and mode_validated(gpu, mode, True)
+                on_gpu = fp64_beats_cpu(gpu) and mode_validated(gpu, mode, True,
+                                                                bool(plan and plan.get("moving")))
                 array, gpu_report = render_auto_fixup(
                     lambda: render_on_gpu(gpu, Decision("gpu32"), plan, mode, viewport, settings,
                                           strategy, cancel, progress, None, gpu_extra),

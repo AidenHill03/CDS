@@ -175,6 +175,27 @@ def test_routing() -> None:
     check(decide("gpu32", FakeEngine(), "parameter", deep, ok_plan) == Decision("gpu32"),
           "GPU float32 forced: kept even past the limit")
 
+    # step 4a: which maps with moving critical points the GPU takes
+    vp4 = cdx.Viewport(0j, 2.0, 16)
+    st4 = cdx.RenderSettings()
+    E = lambda e: cdx.RationalMap.from_expression(e, "a", {}, e)   # noqa: E731
+    c1 = E("z^3 + a*z + 1")
+    modes4 = ("parameter", "parameter_lyapunov_exponent", "parameter_lyapunov", "parameter_targets",
+              "parameter_period")
+    p = {mo: routing.escape_plan(c1, 0j, vp4, st4, mo) for mo in modes4}
+    check(all(p[mo]["ok"] and p[mo]["moving"]["kind"] == 2 for mo in modes4)
+          and [round(abs(c), 12) for c in p["parameter"]["moving"]["collisions"]] == [0.0],
+          "z^3 + a z + 1: every parameter mode solves its two critical points per pixel; the one "
+          "label collision is a = 0")
+    q = routing.escape_plan(E("z^2 + a*z"), 0j, vp4, st4, "parameter_greens")
+    check(q["ok"] and q["moving"]["kind"] == 1, "z^2 + a z: Green's follows its one moving critical point")
+    g = routing.escape_plan(c1, 0j, vp4, st4, "parameter_greens")
+    w = routing.escape_plan(E("z^4 + a*z^2 + z"), 0j, vp4, st4, "parameter")
+    pre = routing.escape_plan(E("z^3 + a*z^2"), 0j, vp4, st4, "parameter")
+    check(not g["ok"] and not w["ok"] and not pre["ok"] and "move with a" in w["reason"],
+          "CPU: Green's of a cubic (front() is not a label), a quartic (f' cubic), and a cubic whose "
+          "other critical point is pre-fixed (the unicritical path's front())")
+
     from app.settings import FIELD_SPECS, Settings
     spec = FIELD_SPECS["engine"]
     check(Settings().engine == "auto" and spec.choices == ("auto", "gpu32", "gpu64", "cpu"),
@@ -434,6 +455,66 @@ def test_parity(engine) -> None:
                           ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
             _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode, index=idx))
 
+    print("\n  Auto, step 4a: critical points that move with a, solved per pixel (same criterion):")
+    E = lambda e: cdx.RationalMap.from_expression(e, "a", {}, e)   # noqa: E731
+    c1, c2, c3 = E("z^3 + a*z + 1"), E("z^3 + a^2*z + a"), E("(1+a)*z^3 + z^2 + a")
+    q2, lg = E("z^2 + a*z"), E("laguerre(3,a,z) + a")
+    v1, t1 = (complex(0, 0.1), 2.2), complex(1.2, 1.0)        # z^3 + a z + 1: the cut from 0
+    v2, t2 = (0j, 2.0), complex(1.0, 0.7)                      # the double collision at 0
+    vq, tq = (complex(1.0, 0.2), 2.6), complex(1.0, 2.0)
+    per = LyapunovConfig(strategy="per_critical")
+    for name, m, mode, strategy, idx, kw, (center, scale), tcenter in (
+            ("z^3 + a z + 1, slowest", c1, "parameter", "slowest", 0, {}, v1, t1),
+            ("z^3 + a z + 1, fastest", c1, "parameter", "fastest", 0, {}, v1, t1),
+            ("z^3 + a z + 1, per-critical 1", c1, "parameter", "per_critical", 1, {}, v1, t1),
+            ("z^3 + a^2 z + a, per-critical 0 (double collision)", c2, "parameter", "per_critical", 0,
+             {}, v2, t2),
+            ("(1 + a) z^3 + z^2 + a (leading coefficient moves)", c3, "parameter", "slowest", 0, {},
+             (0j, 2.5), complex(0.5, 1.0)),
+            ("laguerre(3, a, z) + a, per-critical 1", lg, "parameter", "per_critical", 1, {}, (0j, 4.0),
+             complex(1.0, 2.0)),
+            ("z^2 + a z (one moving point)", q2, "parameter", "slowest", 0, {}, vq, tq),
+            ("Green's, z^2 + a z", q2, "parameter_greens", "slowest", 0, {}, vq, tq),
+            ("L(a), z^3 + a z + 1", c1, "parameter_lyapunov_exponent", "slowest", 0, {}, v1, t1),
+            ("L(a), z^2 + a z", q2, "parameter_lyapunov_exponent", "slowest", 0, {}, vq, tq),
+            ("chi, z^3 + a z + 1 (max)", c1, "parameter_lyapunov", "slowest", 0,
+             {"lyapunov": LyapunovConfig()}, v1, t1),
+            ("chi, z^3 + a z + 1 (per-critical 1)", c1, "parameter_lyapunov", "slowest", 1,
+             {"lyapunov": per}, v1, t1),
+            ("chi, z^3 + a^2 z + a (per-critical 0)", c2, "parameter_lyapunov", "slowest", 0,
+             {"lyapunov": per}, v2, t2),
+            ("Period, z^3 + a z + 1, critical 1", c1, "parameter_period", "slowest", 1, {}, v1, t1),
+            ("Targets, z^3 + a z + 1, critical point 1: inf", c1, "parameter_targets", "slowest", 0,
+             {"targets": TargetsConfig(seed_kind="critical_point", seed_index=1,
+                                       rows=[TargetRow("inf")])}, v1, t1),
+            ("Targets, z^3 + a z + 1, critical value 0: inf, lands 1", c1, "parameter_targets",
+             "slowest", 0, {"targets": TargetsConfig(seed_kind="critical_value", seed_index=0,
+                                                    rows=[TargetRow("inf"), TargetRow("1", match="lands")])},
+             v1, t1)):
+        for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
+                          ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
+            _auto_row(name, where, mode, *auto_display_exact(engine, m, 0j, vp, st, mode, strategy, idx,
+                                                             **kw))
+    # f' with a COMPLEX coefficient on z: the tracker's derivative once
+    # multiplied componentwise (C(k, 0) * gc_k), dropping its imaginary part
+    # -- chi -0.734 for -0.366 at this a; every earlier case had real ones
+    a_c = complex(-0.9428571428571428, -0.21428571428571397)
+    for name, mode, kw in (("chi, Julia z^3 + a z + 1, complex a", "lyapunov", {"lyapunov": LyapunovConfig()}),
+                           ("Targets, Julia z^3 + a z + 1: inf, 0.5873 - 0.1358i", "targets",
+                            {"targets": TargetsConfig(rows=[TargetRow("inf"),
+                                                            TargetRow("0.5872458492324226-0.135788629581886i")])})):
+        for where, vp in (("moderate", cdx.Viewport(0j, 1.6, 128)),
+                          ("just above the threshold", threshold_viewport(complex(0.3, 0.2), 128, 1.25))):
+            _auto_row(name, where, mode, *auto_display_exact(engine, c1, a_c, vp, st, mode, **kw))
+    for label, m, mode, why in (("z^4 + a z^2 + z", E("z^4 + a*z^2 + z"), "parameter",
+                                 "critical points move with a"),
+                                ("z^3 + a z + 1", c1, "parameter_greens", "critical point moves with a")):
+        r = EngineReport()
+        from app.session import render_map
+        render_map(m, 0j, cdx.Viewport(0j, 2.0, 32), st, mode, engine="auto", gpu=engine, report=r)
+        check(r.engine == "cpu" and why in r.reason,
+              f"{label}, {mode}: outside step 4a, renders on the CPU saying why ({r.chip_text()!r})")
+
     from app.session import render_map
     r = EngineReport()
     render_map(M, 0j, cdx.Viewport(complex(-0.75, 0), 1.5, 32), st, "parameter_targets", engine="auto",
@@ -500,6 +581,30 @@ def test_engine(engine) -> None:
             bad = int(np.any(part[sel] != full[sel], axis=-1).sum())
             check(bad == 0, f"masked {mode} ({'float64' if fp64 else 'float32'}): every masked pixel "
                             f"identical to the unmasked render ({bad} of {int(sel.sum())} differ)")
+    # step 4a's programs (critical points solved per pixel) are new programs
+    from app.lyapunov import LyapunovConfig
+    from app.targets import TargetRow, TargetsConfig
+    cub = cdx.RationalMap.from_expression("z^3 + a*z + 1", "a", {}, "moving cubic")
+    quad = cdx.RationalMap.from_expression("z^2 + a*z", "a", {}, "moving quadratic")
+    tcfg = TargetsConfig(seed_kind="critical_point", seed_index=1, rows=[TargetRow("inf")])
+    for m, mode, extra in ((cub, "parameter", {}), (quad, "parameter_greens", {}),
+                           (cub, "parameter_lyapunov_exponent", {}),
+                           (cub, "parameter_lyapunov", {"lyapunov": LyapunovConfig(), "critical_index": 0}),
+                           (cub, "parameter_period", {"critical_index": 1}),
+                           (cub, "parameter_targets", {})):
+        plan = routing.escape_plan(m, 0j, mvp, st, mode)
+        if mode == "parameter_targets":
+            plan = routing.targets_plan(plan, tcfg, 0j, "parameter")
+        for fp64 in ([False, True] if routing.has_fp64(engine) else [False]):
+            full = engine.render(routing.escape_job(plan, mode, mvp, st, fp64, extra=extra))
+            part = engine.render(routing.escape_job(plan, mode, mvp, st, fp64, mask=mask, extra=extra))
+            bad = int(np.any(part[sel] != full[sel], axis=-1).sum())
+            msg = (f"masked {mode}, moving critical points ({'float64' if fp64 else 'float32'}): "
+                   f"every masked pixel identical to the unmasked render ({bad} of {int(sel.sum())} differ)")
+            if routing.mode_validated(engine, mode, fp64, True):
+                check(bad == 0, msg)
+            else:   # never used here: this kernel failed its validation (Apple's float64 bug)
+                report(msg + " -- not asserted: the kernel failed validation, Auto uses the CPU")
 
     # tiles, progress, cancel
     big = cdx.Viewport(complex(-0.75, 0), 1.5, 1100)
