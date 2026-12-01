@@ -836,7 +836,8 @@ R tchordal(C a, C b) {{
 // its period, multiplier, one refined cycle point, and the step it was
 // decided at. float32 only: tSure and tErr (the bound on log|lambda| / period).
 int tKind, tPeriod, tSteps;
-C tLam, tX;
+C tLam, tX, tZn;
+R tM2e;
 bool tSure;
 R tErr;
 R tSep;      // float32: the closest a REJECTED divisor of the period came (minimal period)
@@ -953,21 +954,21 @@ void track(C z) {{
         R m2 = norm2(z);
         if (!(m2 == m2) || !(m2 <= HUGE)) {{
             if (m2 > HUGE) {{       // past range: at the fixed infinity
-                tKind = 1; tPeriod = 1; tLam = C(R(0), R(0)); tSteps = n;
+                tKind = 1; tPeriod = 1; tLam = C(R(0), R(0)); tSteps = n; tM2e = m2;
                 tSure = n <= {FIXUP_DWELL}; tErr = R(0);
                 return;
             }}
             tSteps = n; return;     // NaN: undetermined
         }}
         if (m2 > gR2) {{            // a certified polynomial: escaped
-            tKind = 1; tPeriod = 1; tLam = C(R(0), R(0)); tSteps = n;
+            tKind = 1; tPeriod = 1; tLam = C(R(0), R(0)); tSteps = n; tM2e = m2;
             tSure = n <= {FIXUP_DWELL}; tErr = R(0);
             return;
         }}
         if (!tried && m2 < nearInf && norm2(ref) < nearInf) {{
             R dc = tchordal(z, ref);
             if (dc * dc < eps2) {{
-                if (try_cycle(ref, n - nref, z)) {{ tSteps = n; return; }}
+                if (try_cycle(ref, n - nref, z)) {{ tSteps = n; tZn = z; return; }}
                 tKind = 0;
                 tried = true;
             }}
@@ -1204,6 +1205,274 @@ void main() {{
     o = vec4(p.xyz, (allSure ? 1.0 : -1.0) * float(bestK + 2));
 }}
 """)
+
+
+# ---- Targets (cdx render_julia_targets / render_parameter_targets, polynomials) -------
+# A target's structure: (match, kind) with match "converges" | "lands" and
+# kind "finite" | "inf" | "nan" (an expression that did not evaluate: never
+# matches). Values are uniforms; the structure is part of the source.
+TARGET_SEEDS = {"expression": 0, "critical_point": 1, "critical_value": 2}
+
+
+def _targets_core(nz: int, fp64: bool, rows: tuple) -> str:
+    """cdx classify_targets: the tracker's smooth value (try_cycle step 6 /
+    to_infinity), first_landings, and the label rule. Needs _tracker_core."""
+    nt = max(1, len(rows))
+    tdecl = "\n".join(f"uniform vec2 uTgt{j}H;" + ("\nuniform vec2 uTgt{j}M;\nuniform vec2 uTgt{j}L;".format(j=j) if fp64 else "")
+                      for j in range(nt))
+    tacc = "\n".join((f"C tgt{j}() {{ return C(uTgt{j}H) + C(uTgt{j}M) + C(uTgt{j}L); }}" if fp64
+                      else f"C tgt{j}() {{ return uTgt{j}H; }}") for j in range(nt))
+    lands = [j for j, (m, k) in enumerate(rows) if m == "lands" and k != "nan"]
+    fin_lands = [j for j in lands if rows[j][1] == "finite"]
+    inf_lands = [j for j in lands if rows[j][1] == "inf"]
+    hit_decl = "\n".join(f"    hit{j} = 0;" for j in lands)
+    glob = "int " + ", ".join(f"hit{j}" for j in lands) + ";" if lands else ""
+    near_decl = "\n".join(f"    near{j} = R(1e30);" for j in fin_lands)
+    nglob = "R " + ", ".join(f"near{j}" for j in fin_lands) + ";" if fin_lands else ""
+    tests = "\n".join(f"""        if (hit{j} == 0) {{
+            R c{j} = tchordal(z, tgt{j}());
+            if (c{j} < uTolT()) {{ hit{j} = n; --remaining; }} else near{j} = min(near{j}, c{j});
+        }}""" for j in fin_lands)
+    inf_hit = "\n".join(f"        if (hit{j} == 0) {{ hit{j} = n; --remaining; }}" for j in inf_lands)
+    # infinity is tested like any point (cdx first_landings: chordal(z, inf)
+    # = 2 / sqrt(1 + |z|^2) < tol), the 1e290 overflow only a fallback
+    inf_test = "\n".join(f"""        if (hit{j} == 0 && R(2) / sqrt(R(1) + m2) < uTolT()) {{
+            hit{j} = n; --remaining;
+#ifndef FP64
+            if (abs(R(0.5) * log(m2) - R(0.5) * gLogInfT) < R(0.5)) landSure = false;
+#endif
+        }}""" for j in inf_lands)
+    pdone = " && ".join([f"(hit{j} != 0 || (R(4) * norm2(tgt{j}()) < m2 && R(2) * (R(1) + norm2(tgt{j}())) * uTolT() * uTolT() < R(1)))"
+                         for j in fin_lands] + [f"hit{j} != 0" for j in inf_lands]) or "true"
+    rows_code = []
+    for j, (m, k) in enumerate(rows):
+        if k == "nan":
+            continue
+        if m == "lands":
+            rows_code.append(f"""    if (hit{j} > 0) {{ hit = true; sm = R(hit{j}); matchOne({j}, sm); }}""")
+        else:
+            if k == "inf":
+                cond = "tKind == 1"
+            else:
+                cond = f"tKind == 2 && cycle_near(tgt{j}())"
+                # infinity is one point: chordal(inf, t) = 2 / sqrt(1 + |t|^2)
+                cond = (f"(tKind == 2 && cycle_near(tgt{j}())) || "
+                        f"(tKind == 1 && R(2) / sqrt(R(1) + norm2(tgt{j}())) < uTolT())")
+            rows_code.append(f"""    if (tKind != 0 && ({cond})) matchOne({j}, tNu);""")
+    return f"""
+{tdecl}
+{tacc}
+{glob}
+{nglob}
+uniform int uDegP;        // the degree of the smooth escape fraction (cdx targets_degree)
+R tNu;                    // the tracker's smooth value
+
+// one cycle point within the Targets tolerance of t
+bool cycle_near(C t) {{
+    C c = tX;
+    for (int i = 0; i < tPeriod && i < 4096; ++i) {{
+        if (tchordal(c, t) < uTolT()) return true;
+        c = fz(c);
+    }}
+    return false;
+}}
+R cycle_dist(C z) {{
+    R d = R(1e30);
+    C c = tX;
+    for (int i = 0; i < tPeriod && i < 4096; ++i) {{ d = min(d, tchordal(z, c)); c = fz(c); }}
+    return d;
+}}
+R gLogTolO;   // log(orbit tolerance), computed once in main() (uniform control flow)
+R nu_correction(R dm) {{
+    if (!(dm > R(0))) return R(-1);
+    R tol = uTolO(), c = R(0);
+    R al = cabs(tLam);
+    R ldm = rlog(dm);
+    if (al >= R(T_SUPER)) c = R(tPeriod) * (gLogTolO - ldm) / rlog(al);
+    else if (dm < R(1) && tol < R(1)) c = R(tPeriod) * rlog(gLogTolO / ldm) / LN2;
+    return (abs(c) < R(1e30)) ? c : R(0);
+}}
+// try_cycle step 6: the smooth value of a cycle found at step n (z_n = zn),
+// at the first retained step m (of the last 129) within the orbit tolerance
+R cycle_nu(C c0, int n, C zn) {{
+    R d = cycle_dist(zn);
+    R nu;
+    if (d >= uTolO()) {{
+        nu = R(n - 1) + max(R(0), nu_correction(d));
+    }} else {{
+        int oldest = max(1, n - T_MAX_REF_AGE);
+        int m = n;
+        C z = c0;
+        R dm = d;
+        for (int k = 1; k <= n && k < 1000000; ++k) {{
+            z = fz(z);
+            if (k >= oldest) {{
+                R dk = cycle_dist(z);
+                if (dk < uTolO()) {{ m = k; dm = dk; break; }}
+            }}
+        }}
+        R c = nu_correction(dm);
+        nu = R(m - 1) + (m > oldest ? clamp(c, R(-1), R(0)) : max(c, -R(m)));
+    }}
+    return abs(nu) < R(1e30) ? nu : R(n - 1);
+}}
+// to_infinity's smooth value (a certified polynomial)
+R infinity_nu(int n, R m2) {{
+    R base = R(n - 1);
+    if (!(m2 <= HUGE) || uDegP < 2) return base;
+    R num = R(0.5) * rlog(m2) + gOffset;
+    R den = R(0.5) * rlog(gR2) + gOffset;
+    R c = R(0);
+    if (num > R(0) && den > R(0)) c = -rlog(num / den) / rlog(R(uDegP));
+    return abs(c) < R(1e30) ? base + clamp(c, R(-1), R(0)) : base;
+}}
+
+// cdx first_landings (polynomial): hit_j = the first step z_n lands within
+// the tolerance of target j -- for infinity, chordal(z_n, inf) =
+// 2 / sqrt(1 + |z_n|^2) < tol (|z|^2 > 4e16 at the default 1e-8), or the
+// orbit reaching the fixed infinity (|z|^2 >= 1e290), whichever is first.
+// float32 overflows before either: past |z| = 1e8 it follows log|z|
+// (|z_(n+1)| = |a_d| |z_n|^d to far below rounding), and is sure of the
+// step only away from the threshold.
+bool landSure;
+R gLogInfT;    // log|z|^2 at which an orbit lands on infinity: min(1e290, 4 / tol^2 - 1)
+void first_landings(C z) {{
+    gLogInfT = min(R(667.7642), rlog(R(4) / (uTolT() * uTolT()) - R(1)));
+{hit_decl}
+{near_decl}
+    landSure = true;
+    int remaining = {len(lands)};
+    if (remaining == 0) return;
+    for (int n = 1; n <= gIterCap; ++n) {{
+#ifndef FP64
+        // float32: past |z_(n-1)| = 1e8 the next step may overflow, so the
+        // steps to |z|^2 >= 1e290 are counted in log space from z_(n-1)
+        R pm2 = norm2(z);
+        if (pm2 > R(1e16)) {{
+            if ({len(inf_lands)} == 0) return;
+            R lz = R(0.5) * log(pm2);
+            int k = n - 1;
+            R prevLz = lz;
+            for (int s = 0; s < 64 && R(2) * lz < gLogInfT; ++s) {{ prevLz = lz; lz = R(uDegP) * lz + gLogLead; ++k; }}
+            if (R(2) * lz - gLogInfT < R(1) || gLogInfT - R(2) * prevLz < R(1)) landSure = false;
+            n = k;
+{inf_hit}
+            return;
+        }}
+#endif
+        z = fz(z);
+        R m2 = norm2(z);
+        if (!(m2 == m2)) return;     // NaN: no further landing can be claimed
+        if (!(m2 < R(1e290))) {{     // at the fixed infinity
+{inf_hit}
+            return;
+        }}
+{tests}
+{inf_test}
+        if (remaining == 0) return;
+        if (m2 > gR2 && m2 >= R(1) && {pdone}) return;
+    }}
+}}
+
+// cdx classify_targets. Outputs gLabel (-2 undecided, -1 other, else the
+// row), gSmooth, gPeriod, gConflict; float32: gSure.
+int gLabel, gPeriod2, gMatches;
+R gSmooth;
+void matchOne(int j, R sm) {{
+    if (gMatches++ == 0) {{ gLabel = j; gSmooth = sm; }}
+}}
+bool gConflict;
+void classify(C c0) {{
+    gLabel = -2; gSmooth = R(0); gPeriod2 = 0; gMatches = 0;
+    track(c0);
+    tNu = R(0);
+    if (tKind == 1) tNu = infinity_nu(tSteps, tM2e);
+    else if (tKind == 2) tNu = cycle_nu(c0, tSteps, tZn);
+    first_landings(c0);
+    bool hit; R sm;
+{chr(10).join(rows_code)}
+    gConflict = gMatches >= 2;
+    if (tKind != 0) gPeriod2 = tPeriod;
+    if (gMatches == 0) {{
+        gLabel = tKind != 0 ? -1 : -2;
+        gSmooth = tKind != 0 ? tNu : R(0);
+    }}
+#ifndef FP64
+    // float32 keeps only an ESCAPE (no cycle: its smooth value needs
+    // distances near the orbit tolerance, past float32) decided at dwell
+    // <= {FIXUP_DWELL}, no finite landing within reach of the tolerance, and
+    // a sure landing step at infinity; the smooth value's bound as escape time.
+    bool farFromFinite = true;
+{chr(10).join(f"    if (hit{j} != 0 || near{j} < R(1e-4)) farFromFinite = false;" for j in fin_lands)}
+    gSure = tKind == 1 && tSteps <= {FIXUP_DWELL} && farFromFinite && landSure;
+    if (gSure && gMatches > 0 && gSmooth != tNu) gErr = R(0);   // an integer landing step
+    else if (gSure) {{
+        R lg;
+        R el = orbit_log_error(c0, tSteps, lg);
+        R num = lg + gOffset;
+        gErr = num > R(0) ? el / (num * rlog(R(max(uDegP, 2)))) + R(8) * R(UROUND) * max(abs(tNu), R(1))
+                          : R(1e30);
+    }}
+#endif
+}}
+"""
+
+
+def _targets_source(fp64: bool, nz: int, na: int, rows: tuple, plane: str, seed_kind: int) -> str:
+    dtol, etol = _uniform_real("uTolTU", fp64)
+    dto, eto = _uniform_real("uTolOU", fp64)
+    common = f"""
+{dtol}
+R uTolT() {{ return {etol}; }}
+{dto}
+R uTolO() {{ return {eto}; }}
+"""
+    if plane == "julia":
+        decl, acc = _uniform_complex_array("uCoef", nz, fp64)
+        dr2, er2 = _uniform_real("uR2", fp64)
+        doff, eoff = _uniform_real("uOffsetU", fp64)
+        dll, ell = _uniform_real("uLogLeadU", fp64)
+        load = "\n".join(f"    gc{k} = uCoefAt({k});" for k in range(nz))
+        head = f"{decl}\n{acc}\n"
+        setup = f"""{load}
+    gR2 = {er2}; gOffset = {eoff}; gLogLead = {ell};
+    C c0 = pixel_coord();"""
+        tail_decl = f"{dr2}\n{doff}\n{dll}\n"
+        core = _escape_core(nz, fp64)
+    else:
+        decl_a, acc_a = _uniform_complex_array("uInA", nz * na, fp64)
+        decl_s, acc_s = _uniform_complex_array("uSeed", 1, fp64)
+        head = f"{decl_a}\n{acc_a}\n{decl_s}\n{acc_s}\n"
+        seed = "uSeedAt(0)" if seed_kind != 2 else "fz(uSeedAt(0))"
+        setup = f"""    C a = pixel_coord();
+{_coeffs_in_a(nz, na)}
+    set_escape_from_coeffs();
+    C c0 = {seed};"""
+        tail_decl = ""
+        core = _escape_core(nz, fp64, na)
+    return (_header(fp64) + _COMPLEX_LIB + _view_block(fp64) + head + core + common
+            + _tracker_core(nz, fp64) + _targets_core(nz, fp64, rows) + f"""
+{tail_decl}
+out vec4 o;
+void main() {{
+    gSkip = masked_out();
+    gIterCap = gSkip ? 1 : uMaxIter;
+{setup}
+    gSure = false; gErr = R(1e30);
+    gLogTolO = rlog(uTolO());
+    classify(c0);
+    vec4 p = pack_out(gSmooth, float(gLabel + 2) + 32.0 * (gConflict ? 1.0 : 0.0) + 64.0 * float(gPeriod2));
+    o = vec4(p.xyz, gSure ? 1.0 : -1.0);
+}}
+""")
+
+
+def targets_julia_source(fp64: bool, nz: int, rows: tuple) -> str:
+    return _targets_source(fp64, nz, 1, rows, "julia", 0)
+
+
+def targets_parameter_source(fp64: bool, nz: int, na: int, rows: tuple, seed_kind: int) -> str:
+    return _targets_source(fp64, nz, na, rows, "parameter", seed_kind)
 
 
 VERTEX_SOURCE = """#version 330 core

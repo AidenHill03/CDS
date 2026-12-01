@@ -66,11 +66,12 @@ FLOAT64_ONLY = "bifurcation: float64 L"
 
 # Modes with a GPU kernel (step 1 of prompt C: escape / smooth, both planes).
 GPU_MODES = ("julia", "parameter", "greens", "parameter_greens", "parameter_lyapunov_exponent",
-             "lyapunov", "parameter_lyapunov")
+             "lyapunov", "parameter_lyapunov", "targets", "parameter_targets")
 # Modes whose pixel is a parameter (the plan is the parameter plane's).
 PARAMETER_GPU_MODES = ("parameter", "parameter_greens", "parameter_lyapunov_exponent",
-                       "parameter_lyapunov")
+                       "parameter_lyapunov", "parameter_targets")
 LYAPUNOV_GPU_MODES = ("lyapunov", "parameter_lyapunov")
+TARGETS_GPU_MODES = ("targets", "parameter_targets")
 
 
 def past_float32_precision(viewport: cdx.Viewport) -> bool:
@@ -95,6 +96,7 @@ class EngineReport:
     labels: object = None        # a GPU pass: its label image (bool: escaped / outside)
     certain: object = None       # a GPU pass: pixels whose label is certain (see fixup_mask)
     mask: object = None          # gpu32fix: the fix-up mask (uint8; 1 = recomputed in float64)
+    extra_conflicts: int = 0     # Targets: conflicts among pixels a CPU fix-up recomputed
     gpu_ms: float = 0.0          # gpu32fix: the float32 pass
     fixup_ms: float = 0.0        # gpu32fix: the float64 fix-up
 
@@ -144,7 +146,7 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
         plan["ok"] = fit and plan["crit_ok"]
         if not plan["ok"]:
             plan["reason"] = plan["reason"] if not fit else "critical points move with a"
-    elif mode == "parameter_lyapunov":
+    elif mode in ("parameter_lyapunov", "parameter_targets"):
         # chi per critical LABEL, in cdx's critical_point_labels order: the
         # GPU needs them constant in a (and finite) to pass them as uniforms
         fit = plan["z_terms"] > 0
@@ -167,6 +169,93 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
     return plan
 
 
+def _expr_value(expr, a: complex) -> complex:
+    try:
+        return complex(expr(0j, a))
+    except Exception:
+        return complex(float("nan"), 0.0)
+
+
+def _classify_value(v: complex) -> str:
+    if v.real != v.real or v.imag != v.imag:
+        return "nan"
+    if not (math.isfinite(v.real) and math.isfinite(v.imag)):
+        return "inf"
+    return "finite"
+
+
+TARGETS_PROBE = (complex(1.0, 0.0), complex(0.3, -0.2), complex(-0.7, 0.45))
+INFINITY_WORDS = ("inf", "infinity", "\u221e", "+inf")
+
+
+def targets_plan(plan: dict, targets, param: complex, plane: str) -> dict:
+    """Adds Targets' rows and seed to `plan` (a julia or parameter plan):
+    rows = ((match, kind), ...) -- the kernel's structure -- and their
+    values (uniforms). On the parameter plane every target value and an
+    expression seed must be constant in a (probed at TARGETS_PROBE): the
+    GPU has no expression evaluator, and GLSL no double transcendentals to
+    build one on. A critical seed uses the constant critical labels."""
+    if not plan.get("ok"):
+        return plan
+    rows, values = [], []
+    probes = (param,) if plane == "julia" else TARGETS_PROBE
+    for value, match in targets.engine_targets():
+        m = "lands" if match.strip().lower().startswith("land") else "converges"
+        if value.strip().lower() in INFINITY_WORDS:
+            rows.append((m, "inf"))
+            values.append(0j)
+            continue
+        e = cdx.Expr()
+        try:
+            e.compile(value)
+        except ValueError:
+            rows.append((m, "nan"))
+            values.append(0j)
+            continue
+        vs = [_expr_value(e, a) for a in probes]
+        if any(not (abs(v - vs[0]) <= 1e-12 * max(1.0, abs(vs[0]))) for v in vs[1:]
+               if _classify_value(v) == "finite"):
+            plan["ok"], plan["reason"] = False, "targets depend on a"
+            return plan
+        kind = _classify_value(vs[0])
+        rows.append((m, kind))
+        values.append(vs[0] if kind == "finite" else 0j)
+    if len(rows) > glsl.MAX_SEEDS:
+        plan["ok"], plan["reason"] = False, "too many targets for the GPU kernel"
+        return plan
+    plan["target_rows"] = tuple(rows)
+    plan["target_values"] = values
+    plan["target_tol"] = float(targets.tolerance)
+    if plane == "parameter":
+        kind = targets.seed_kind
+        plan["seed_kind"] = glsl.TARGET_SEEDS.get(kind, 0)
+        if kind == "expression":
+            e = cdx.Expr()
+            try:
+                e.compile(targets.seed)
+            except ValueError:
+                plan["ok"], plan["reason"] = False, "seed does not compile"
+                return plan
+            vs = [_expr_value(e, a) for a in TARGETS_PROBE]
+            if any(not (abs(v - vs[0]) <= 1e-12 * max(1.0, abs(vs[0]))) for v in vs[1:]) \
+                    or _classify_value(vs[0]) != "finite":
+                plan["ok"], plan["reason"] = False, "seed depends on a"
+                return plan
+            plan["target_seed"] = vs[0]
+        else:
+            labels = plan.get("lyap_labels") or []
+            if not labels:
+                plan["ok"] = False
+                plan["reason"] = plan.get("reason") or "critical points move with a"
+                return plan
+            idx = targets.seed_index
+            if not 0 <= idx < len(labels):
+                plan["ok"], plan["reason"] = False, "no such critical point"
+                return plan
+            plan["target_seed"] = labels[idx]
+    return plan
+
+
 def decide(setting: str, engine: GpuEngine | None, mode: str, viewport: cdx.Viewport,
            plan: dict | None, float64_only: bool = False) -> Decision:
     """Which engine renders this request (see the module docstring).
@@ -184,19 +273,23 @@ def decide(setting: str, engine: GpuEngine | None, mode: str, viewport: cdx.View
         return Decision("cpu", f"{plan.get('reason') or 'not on the GPU'}: not on the GPU yet")
     if plan is not None and _too_big(plan, mode):
         return Decision("cpu", "map too large for the GPU kernel")
+    fp64_ok = mode_validated(engine, mode, True)          # this kernel, in float64, here
+    fast64 = fp64_ok and fp64_beats_cpu(engine)
     if float64_only:
-        if setting == "gpu64" and has_fp64(engine):
+        if setting == "gpu64" and fp64_ok:
             return Decision("gpu64")
-        return Decision("gpu64", FLOAT64_ONLY) if fp64_beats_cpu(engine) else Decision("cpu", FLOAT64_ONLY)
+        return Decision("gpu64", FLOAT64_ONLY) if fast64 else Decision("cpu", FLOAT64_ONLY)
     if not self_test(engine, fp64=False):
         return Decision("cpu", "no usable GPU: failed its self-test")
+    if not mode_validated(engine, mode, False):
+        return Decision("cpu", "this mode failed its GPU self-test")
     if setting == "gpu32":
         return Decision("gpu32")
-    if setting == "gpu64" and has_fp64(engine):
+    if setting == "gpu64" and fp64_ok:
         return Decision("gpu64")
     if not past_float32_precision(viewport):
         return Decision("gpu32fix")
-    return Decision("gpu64", PAST_FLOAT32) if fp64_beats_cpu(engine) else Decision("cpu", PAST_FLOAT32)
+    return Decision("gpu64", PAST_FLOAT32) if fast64 else Decision("cpu", PAST_FLOAT32)
 
 
 def has_fp64(engine: GpuEngine | None) -> bool:
@@ -282,11 +375,20 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
     u.floats["uDeg"] = float(d)
     u.reals["uInvLogD"] = 1.0 / math.log(d) if d >= 2 else 0.0
     u.reals["uRUser"] = float(plan["r_user"])
-    if mode in ("julia", "greens", "lyapunov"):
+    if mode in TARGETS_GPU_MODES:
+        u.ints["uDegP"] = int(plan["degree"])
+        u.reals["uTolTU"] = float(plan["target_tol"])
+        u.reals["uTolOU"] = float(settings.tol)
+        for j, v in enumerate(plan["target_values"]):
+            u.complex_arrays[f"uTgt{j}"] = np.asarray([v], dtype=np.complex128)
+    if mode in ("julia", "greens", "lyapunov", "targets"):
         coeffs = np.asarray(plan["coeffs"], dtype=np.complex128)
         nz = len(coeffs)
-        source = {"julia": glsl.escape_julia_source, "greens": glsl.greens_julia_source,
-                  "lyapunov": glsl.lyapunov_julia_source}[mode](fp64, nz)
+        if mode == "targets":
+            source = glsl.targets_julia_source(fp64, nz, plan["target_rows"])
+        else:
+            source = {"julia": glsl.escape_julia_source, "greens": glsl.greens_julia_source,
+                      "lyapunov": glsl.lyapunov_julia_source}[mode](fp64, nz)
         u.complex_arrays["uCoef"] = coeffs
         u.reals["uR2"] = float(plan["R2"])
         u.reals["uOffsetU"] = float(plan["offset"])
@@ -301,6 +403,9 @@ def escape_job(plan: dict, mode: str, viewport: cdx.Viewport, settings: cdx.Rend
             u.ints["uStrategy"] = glsl.STRATEGY_CODES.get(strategy, 0)
             u.ints["uUnicritical"] = 1 if plan["unicritical"] else 0
             u.ints["uIndex"] = int(plan["critical_index"])
+        elif mode == "parameter_targets":
+            source = glsl.targets_parameter_source(fp64, nz, na, plan["target_rows"], plan["seed_kind"])
+            u.complex_arrays["uSeed"] = np.asarray([plan["target_seed"]], dtype=np.complex128)
         elif mode == "parameter_lyapunov":
             labels = np.asarray(plan["lyap_labels"], dtype=np.complex128)
             source = glsl.lyapunov_parameter_source(fp64, nz, na, len(labels))
@@ -370,6 +475,8 @@ def render_on_gpu(engine: GpuEngine, decision: Decision, plan: dict, mode: str,
     # a period later).
     if mode in LYAPUNOV_GPU_MODES:
         return _decode_lyapunov(mode, value, err, flag, a3, report)
+    if mode in TARGETS_GPU_MODES:
+        return _decode_targets(value, err, flag, a3, report)
     with np.errstate(invalid="ignore"):
         if mode in ("julia", "parameter"):
             labels = flag > 0.5
@@ -434,6 +541,22 @@ def _decode_lyapunov(mode, value, err, flag, a3, report):
     return np.stack([chi, kind, period, crit]), report
 
 
+def _decode_targets(value, err, flag, a3, report):
+    """(labels, smooth, period, conflict) -- cdx's TargetsResult with a
+    per-pixel conflict layer (session.render_map turns it into a
+    TargetsPayload and its count) -- from (smooth, label + 2 + 32 conflict
+    + 64 period, B, +-1 sure). Fix-up labels: the label and the period."""
+    code = np.rint(flag).astype(np.int64)
+    label = (code % 32) - 2
+    conflict = (code // 32) % 2
+    period = code // 64
+    report.labels = label * 4096 + period
+    with np.errstate(invalid="ignore"):
+        report.certain = (a3 > 0.0) & (err <= KEEP_REL * np.maximum(np.abs(value), 1.0))
+    return np.stack([label.astype(np.float64), value, period.astype(np.float64),
+                     conflict.astype(np.float64)]), report
+
+
 # ---- Auto: float32 pass + float64 fix-up ---------------------------------------------
 # DISPLAY-EXACT (module docstring). The float32 pass keeps a pixel when its
 # LABEL is certain, its value is within KEEP_REL, and it is not near a label
@@ -495,7 +618,13 @@ def render_auto_fixup(gpu_pass, fix_pass, cancel=None, on_float32=None,
         if out.ndim == 2:
             out[sel] = fixed[sel]
         else:
-            out[:, sel] = fixed[:, sel]
+            k = min(out.shape[0], fixed.shape[0])
+            out[:k, sel] = np.asarray(fixed)[:k, sel]
+            if k < out.shape[0]:
+                # the CPU's Targets fix-up carries its conflicts as a count
+                # over the recomputed pixels, not a layer
+                out[k:, sel] = 0.0
+                report.extra_conflicts = int(getattr(fixed, "conflicts", 0))
     report.fixup_ms = (time.perf_counter() - t1) * 1000.0
     report.ms = (time.perf_counter() - t0) * 1000.0
     return out, report
@@ -537,4 +666,95 @@ def self_test(engine: GpuEngine, fp64: bool) -> bool:
     except (GpuUnavailable, GpuShaderError):
         ok = False
     cache[fp64] = ok
+    return ok
+
+
+# ---- per-mode validation: every kernel family, every precision -------------------------
+# The escape self-test alone is not enough. On Apple's OpenGL 4.1 float64
+# (Intel UHD 617), the larger kernels -- the orbit tracker's Targets smooth
+# value -- came out wrong in pixels whose SIMD neighbours took other paths:
+# a double comparison inside divergent control flow picked the wrong branch
+# (log 0.9434 as log 0.5; measured), while the same pixel rendered alone was
+# right. No rewrite of one function fixed it. So each kernel FAMILY renders a
+# small view with mixed outcomes against cdx, once per engine and precision,
+# and a family that fails is not offered in that precision: its fix-up runs
+# on the CPU, and "GPU float64" chosen for it behaves as Auto.
+MODE_FAMILY = {"julia": "escape", "parameter": "escape", "greens": "greens",
+               "parameter_greens": "greens", "parameter_lyapunov_exponent": "L",
+               "parameter_bifurcation": "L", "lyapunov": "lyapunov",
+               "parameter_lyapunov": "lyapunov", "targets": "targets",
+               "parameter_targets": "targets"}
+MODE_TEST_RES = 48
+# float64 must agree to (nearly) cdx's own digits on (nearly) every pixel;
+# float32 to its own precision -- a broken kernel misses either by far
+MODE_TEST_REL = {True: 1e-6, False: 2e-2}
+MODE_TEST_AGREE = {True: 0.99, False: 0.95}
+
+
+def _mode_test_case(family: str):
+    from app.lyapunov import LyapunovConfig
+    from app.targets import TargetRow, TargetsConfig
+    m = cdx.RationalMap.mandelbrot()
+    if family == "greens":
+        return m, complex(-0.12, 0.75), "greens", 0j, 1.5, {}
+    if family == "L":
+        return m, 0j, "parameter_lyapunov_exponent", complex(-0.75, 0.1), 1.4, {}
+    if family == "lyapunov":
+        return m, 0j, "parameter_lyapunov", complex(-0.75, 0.1), 1.4, {"lyapunov": LyapunovConfig()}
+    # Targets: the basilica's 2-cycle and infinity -- cycle pixels exercise
+    # the smooth value that broke
+    return (m, complex(-1.0, 0.0), "targets", 0j, 1.8,
+            {"targets": TargetsConfig(rows=[TargetRow("inf"), TargetRow("0")])})
+
+
+def mode_validated(engine: GpuEngine | None, mode: str, fp64: bool) -> bool:
+    """`mode`'s kernel family computed the right answer in this precision
+    on this engine (see above); escape time is self_test's."""
+    if engine is None or not engine.available:
+        return False
+    if fp64 and not has_fp64(engine):
+        return False
+    family = MODE_FAMILY.get(mode, "escape")
+    if family == "escape":
+        return self_test(engine, fp64)
+    cache = engine.__dict__.setdefault("_self_test", {})
+    key = (family, fp64)
+    if key in cache:
+        return cache[key]
+    ok = False
+    try:
+        from app.session import render_map
+        m, a, tmode, center, scale, kw = _mode_test_case(family)
+        st = cdx.RenderSettings()
+        st.max_iter = 300
+        vp = cdx.Viewport(center, scale, MODE_TEST_RES)
+        cpu = render_map(m, a, vp, st, tmode, **kw)
+        plan = escape_plan(m, a, vp, st, tmode)
+        extra = {}
+        if family == "targets":
+            plan = targets_plan(plan, kw["targets"], a, "julia")
+        if family == "lyapunov":
+            extra = {"lyapunov": kw["lyapunov"], "critical_index": 0}
+        out, _ = render_on_gpu(engine, Decision("gpu64" if fp64 else "gpu32"), plan, tmode, vp, st,
+                               extra=extra)
+        if family == "greens":
+            lo, lc, vo, vc = out > 0, cpu > 0, out, cpu
+        elif family == "L":
+            lo = lc = None
+            vo, vc = out[0], cpu[0]
+        elif family == "lyapunov":
+            lo, lc = out[1] * 4096 + out[2], cpu[1] * 4096 + cpu[2]
+            vo, vc = out[0], cpu[0]
+        else:
+            lo, lc = out[0] * 4096 + out[2], np.asarray(cpu)[0] * 4096 + np.asarray(cpu)[2]
+            vo, vc = out[1], np.asarray(cpu)[1]
+        same = np.ones(vo.shape, bool) if lo is None else (lo == lc)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rel = np.abs(vo - vc) / np.maximum(np.abs(vc), 1.0)
+        rel = np.where((vo == vc) | (np.isnan(vo) & np.isnan(vc)), 0.0, rel)
+        close = (rel <= MODE_TEST_REL[fp64]) & same
+        ok = float(np.mean(same)) >= MODE_TEST_AGREE[fp64] and float(np.mean(close)) >= MODE_TEST_AGREE[fp64]
+    except (GpuUnavailable, GpuShaderError):
+        ok = False
+    cache[key] = ok
     return ok

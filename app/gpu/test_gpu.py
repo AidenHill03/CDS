@@ -72,10 +72,20 @@ def report(what: str) -> None:
 
 
 # ---- routing ---------------------------------------------------------------------------
+class _AllValid(dict):
+    """A validation cache in which every test has run and passed."""
+    def __contains__(self, key):
+        return True
+
+    def __missing__(self, key):
+        return True
+
+
 class FakeEngine:
     def __init__(self, available=True, fp64=False, beats=False, reason=""):
         self.info = GpuInfo(available, renderer="Fake GPU", fp64=fp64, reason=reason)
-        self._self_test = {False: True, True: True, "fp64_faster": beats}
+        # every precision and kernel family validated (routing.self_test, mode_validated)
+        self._self_test = _AllValid({"fp64_faster": beats})
 
     @property
     def available(self):
@@ -240,6 +250,9 @@ def _labels(mode: str, arr: np.ndarray) -> np.ndarray | None:
         return arr > 0.0
     if mode in ("lyapunov", "parameter_lyapunov"):   # kind, period, which critical point
         return (arr[1] * 4096 + arr[2]) * 64 + arr[3]
+    if mode in ("targets", "parameter_targets"):     # the row (or other / undecided), the period
+        a = np.asarray(arr)
+        return a[0] * 4096 + a[2]
     return None
 
 
@@ -248,6 +261,8 @@ def _value(mode: str, arr: np.ndarray) -> np.ndarray:
         return arr
     if mode == "parameter_bifurcation":
         return arr[3]
+    if mode in ("targets", "parameter_targets"):
+        return np.asarray(arr)[1]
     return arr[0]
 
 
@@ -267,7 +282,8 @@ def auto_display_exact(engine, m, a, vp, st, mode, strategy="slowest", index=0, 
     vo, vc = _value(mode, out), _value(mode, cpu)
     # a count (the smooth escape value) and chi (diverging about 0) are
     # relative to max(|v|, 1); the potentials and L to |v|
-    floor = 1.0 if mode in ("julia", "parameter", "lyapunov", "parameter_lyapunov") else 1e-300
+    floor = 1.0 if mode in ("julia", "parameter", "lyapunov", "parameter_lyapunov", "targets",
+                            "parameter_targets") else 1e-300
     with np.errstate(invalid="ignore", divide="ignore"):
         rel = np.where(vo == vc, 0.0, np.abs(vo - vc) / np.maximum(np.abs(vc), floor))
     rel = np.where(np.isnan(vo) & np.isnan(vc), 0.0, rel)
@@ -292,15 +308,18 @@ def auto_display_exact(engine, m, a, vp, st, mode, strategy="slowest", index=0, 
     worst_kept = float(rel[kept].max()) if kept.any() else 0.0
     worst_fixed = float(rel[~kept].max()) if (~kept).any() else 0.0
     s = Settings()
-    rgb_o = array_to_rgb(out, mode, s, st.max_iter).astype(int)
-    rgb_c = array_to_rgb(cpu, mode, s, st.max_iter).astype(int)
+    rgb_o = array_to_rgb(out, mode, s, st.max_iter, kw.get("targets")).astype(int)
+    rgb_c = array_to_rgb(cpu, mode, s, st.max_iter, kw.get("targets")).astype(int)
+    if mode in ("targets", "parameter_targets") and getattr(out, "conflicts", None) != cpu.conflicts:
+        r.conflict_mismatch = (getattr(out, "conflicts", None), cpu.conflicts)
     rgb_ok = float(np.mean(np.abs(rgb_o - rgb_c).max(axis=-1) <= 1))
     return agree, worst_kept, worst_fixed, rgb_ok, r
 
 
 def _auto_row(name, where, mode, agree, worst_kept, worst_fixed, rgb_ok, r) -> None:
     ok = (r.engine in ("gpu32fix", "gpu64", "cpu") and (agree is None or agree == 1.0)
-          and worst_kept <= KEPT_REL and rgb_ok >= RGB_AGREE)
+          and worst_kept <= KEPT_REL and rgb_ok >= RGB_AGREE
+          and getattr(r, "conflict_mismatch", None) is None)
     if mode != "parameter_bifurcation":
         ok = ok and r.engine == "gpu32fix"
     lab = "—" if agree is None else f"{100 * agree:.3f} %"
@@ -375,6 +394,33 @@ def test_parity(engine) -> None:
                           ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
             _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode, index=idx,
                                                              lyapunov=cfg))
+
+    print("\n  Auto, Targets (orbit tracker, landings; same criterion, and the conflict count):")
+    from app.targets import TargetRow, TargetsConfig, legacy_preset
+    for name, m, a_, mode, (center, scale), tcenter, cfg in (
+            ("Targets, basilica: inf, 0, -1 (a conflict)", M, complex(-1.0, 0.0), "targets", (0j, 1.8),
+             complex(0.3, 0.05), TargetsConfig(rows=[TargetRow("inf"), TargetRow("0"), TargetRow("-1")])),
+            ("Targets, rabbit: lands on inf / 0, speed shading", M, complex(-0.12, 0.75), "targets",
+             (0j, 1.5), complex(0.3, 0.05),
+             TargetsConfig(shading="speed", rows=[TargetRow("inf", match="lands"),
+                                                  TargetRow("0", match="lands")])),
+            ("Targets, Mandelbrot legacy (1, inf)", M, 0j, "parameter_targets", (complex(-0.75, 0), 1.5),
+             complex(0, 1), legacy_preset()),
+            ("Targets, Mandelbrot inf + 0, speed shading", M, 0j, "parameter_targets",
+             (complex(-0.75, 0), 1.5), complex(0, 1),
+             TargetsConfig(shading="speed", rows=[TargetRow("inf"), TargetRow("0")])),
+            ("Targets, z^3 - 3z + a, critical value 0", cub, 0j, "parameter_targets", (0j, 2.5),
+             complex(-2.0, 2.0), TargetsConfig(seed_kind="critical_value", seed_index=0,
+                                               rows=[TargetRow("inf"), TargetRow("2", match="lands")]))):
+        for where, vp in (("moderate", cdx.Viewport(center, scale, 128)),
+                          ("just above the threshold", threshold_viewport(tcenter, 128, 1.25))):
+            _auto_row(name, where, mode, *auto_display_exact(engine, m, a_, vp, st, mode, targets=cfg))
+    from app.session import render_map
+    r = EngineReport()
+    render_map(M, 0j, cdx.Viewport(complex(-0.75, 0), 1.5, 32), st, "parameter_targets", engine="auto",
+               gpu=engine, report=r, targets=TargetsConfig(rows=[TargetRow("a")]))
+    check(r.engine == "cpu" and "targets depend on a" in r.reason,
+          f"a target that moves with a renders on the CPU, saying why ({r.chip_text()!r})")
 
     print("\n  Long-dwell views at the Mandelbrot boundary (raw engines REPORTED; Auto asserted):")
     for center, scale, it in ((SEAHORSE, 1e-1, 200), (SEAHORSE, 1e-3, 500), (SEAHORSE, None, 500),

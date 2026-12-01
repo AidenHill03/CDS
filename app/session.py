@@ -28,8 +28,8 @@ import numpy as np
 import cdx
 from app.detection import FoundStore, PreimageState
 from app.gpu.engine import GpuShaderError, GpuUnavailable
-from app.gpu.routing import (GPU_MODES, Decision, escape_plan, fp64_beats_cpu, render_auto_fixup,
-                             render_on_gpu)
+from app.gpu.routing import (GPU_MODES, Decision, escape_plan, fp64_beats_cpu, mode_validated,
+                             render_auto_fixup, render_on_gpu, targets_plan)
 from app.gpu.routing import decide as routing_decide
 from app.render_cache import RenderCache, make_key
 from app.settings import Settings
@@ -370,7 +370,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
     # measure's L, a Laplacian that amplifies float32 noise) never renders
     # in float32.
     decision, plan = _decide_engine(engine, gpu, rational_map, param, viewport, settings, mode,
-                                    strategy, critical_index, float64_only)
+                                    strategy, critical_index, float64_only,
+                                    _targets_or_default(targets) if mode in TARGETS_MODES else None)
     if report is not None:
         report.engine, report.reason, report.cached = decision.engine, decision.reason, False
         report.renderer, report.ms, report.tiles = "", 0.0, 0
@@ -425,7 +426,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                     except (GpuUnavailable, GpuShaderError):
                         return cpu_pass(mask)
 
-                on_gpu = fp64_beats_cpu(gpu)   # the fastest validated float64 path
+                # the fastest float64 path validated for THIS kernel family
+                on_gpu = fp64_beats_cpu(gpu) and mode_validated(gpu, mode, True)
                 array, gpu_report = render_auto_fixup(
                     lambda: render_on_gpu(gpu, Decision("gpu32"), plan, mode, viewport, settings,
                                           strategy, cancel, progress, None, gpu_extra),
@@ -443,6 +445,9 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
             if cache is not None:
                 key = cache_key("cpu")
         else:
+            if array is not None and mode in TARGETS_MODES:   # the conflict layer -> a payload's count
+                array = make_payload(array[0], array[1], array[2],
+                                     int(array[3].sum()) + int(gpu_report.extra_conflicts))
             if report is not None:
                 for f in ("renderer", "ms", "tiles", "fixup_fraction", "fixup_engine", "gpu_ms",
                           "fixup_ms", "mask"):
@@ -588,7 +593,7 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
 
 
 def _decide_engine(engine: str, gpu, rational_map, param, viewport, settings, mode, strategy,
-                   critical_index, float64_only: bool = False):
+                   critical_index, float64_only: bool = False, targets=None):
     """(Decision, plan) -- see app/gpu/routing.py. CPU without asking the GPU
     when the setting is CPU, there is no engine, or the mode has no kernel."""
     if engine == "cpu":
@@ -599,6 +604,8 @@ def _decide_engine(engine: str, gpu, rational_map, param, viewport, settings, mo
     if gpu is None or mode not in GPU_MODES:
         return routing_decide(engine, gpu, mode, viewport, None, float64_only), None
     plan = escape_plan(rational_map, param, viewport, settings, mode, strategy, critical_index)
+    if mode in TARGETS_MODES and targets is not None:
+        plan = targets_plan(plan, targets, param, "parameter" if mode == "parameter_targets" else "julia")
     return routing_decide(engine, gpu, mode, viewport, plan, float64_only), plan
 
 
