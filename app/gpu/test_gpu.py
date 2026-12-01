@@ -343,12 +343,24 @@ def auto_display_exact(engine, m, a, vp, st, mode, strategy="slowest", index=0, 
     return agree, worst_kept, worst_fixed, rgb_ok, r
 
 
+_ENGINE = [None]   # test_parity's engine, for _auto_row's reports
+
+
 def _auto_row(name, where, mode, agree, worst_kept, worst_fixed, rgb_ok, r) -> None:
     ok = (r.engine in ("gpu32fix", "gpu64", "cpu") and (agree is None or agree == 1.0)
           and worst_kept <= KEPT_REL and rgb_ok >= RGB_AGREE
           and getattr(r, "conflict_mismatch", None) is None)
     if mode != "parameter_bifurcation":
         ok = ok and r.engine == "gpu32fix"
+    if r.engine == "cpu" and "failed its GPU self-test" in (r.reason or ""):
+        # Auto did the right thing: this kernel failed its validation on this
+        # machine, so the whole image is cdx's -- reported with the reason
+        why = (routing.validation_failure(_ENGINE[0], mode, False, True)
+               or routing.validation_failure(_ENGINE[0], mode, False, False))
+        report(f"{name} · {where}: engine cpu, not asserted -- the GPU kernel failed its "
+               f"validation here ({why or r.reason})")
+        if agree is None or agree == 1.0:
+            return
     lab = "—" if agree is None else f"{100 * agree:.3f} %"
     extra = getattr(r, "fixed_label_diff", 0)
     if extra:
@@ -360,6 +372,7 @@ def _auto_row(name, where, mode, agree, worst_kept, worst_fixed, rgb_ok, r) -> N
 
 
 def test_parity(engine) -> None:
+    _ENGINE[0] = engine
     kinds = ["gpu32"] + (["gpu64"] if routing.has_fp64(engine) else [])
     st = cdx.RenderSettings()
     st.max_iter = 500
@@ -601,10 +614,21 @@ def test_engine(engine) -> None:
             bad = int(np.any(part[sel] != full[sel], axis=-1).sum())
             msg = (f"masked {mode}, moving critical points ({'float64' if fp64 else 'float32'}): "
                    f"every masked pixel identical to the unmasked render ({bad} of {int(sel.sum())} differ)")
-            if routing.mode_validated(engine, mode, fp64, True):
+            if not fp64:   # Auto renders masked only in float64 (the fix-up)
+                report(msg + ("" if bad == 0 else " -- not asserted: Auto never renders float32 masked"))
+            elif routing.mode_validated(engine, mode, fp64, True):
                 check(bad == 0, msg)
-            else:   # never used here: this kernel failed its validation (Apple's float64 bug)
-                report(msg + " -- not asserted: the kernel failed validation, Auto uses the CPU")
+            else:   # never used here: this kernel failed its validation (Apple's GL stack)
+                report(msg + " -- not asserted: the kernel failed validation ("
+                       + routing.validation_failure(engine, mode, True, True) + "), Auto uses the CPU")
+
+    for mode in ("parameter", "parameter_greens", "parameter_lyapunov_exponent", "parameter_lyapunov",
+                 "parameter_period", "parameter_targets"):
+        for fp64 in ([False, True] if routing.has_fp64(engine) else [False]):
+            ok = routing.mode_validated(engine, mode, fp64, True)
+            why = routing.validation_failure(engine, mode, fp64, True)
+            report(f"step 4a {mode} ({'float64' if fp64 else 'float32'}): "
+                   + ("validated" if ok else f"NOT validated -- {why}"))
 
     # tiles, progress, cancel
     big = cdx.Viewport(complex(-0.75, 0), 1.5, 1100)

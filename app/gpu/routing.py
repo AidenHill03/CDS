@@ -908,33 +908,62 @@ def mode_validated(engine: GpuEngine | None, mode: str, fp64: bool, moving: bool
     key = (family, fp64, "moving") if moving else (family, fp64)
     if key in cache:
         return cache[key]
-    ok = False
+    ok, why = False, ""
     try:
         m, a, tmode, center, scale, kw = _mode_test_case(family, moving)
         st = cdx.RenderSettings()
         st.max_iter = 300
-        ok = all(_mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64)
-                 for vp in _mode_test_views(family, center, scale))
-    except (GpuUnavailable, GpuShaderError):
-        ok = False
+        for vp in _mode_test_views(family, center, scale):
+            why = _mode_view_fails(engine, family, m, a, tmode, vp, st, kw, fp64)
+            if why:
+                break
+        ok = not why
+    except (GpuUnavailable, GpuShaderError) as exc:
+        ok, why = False, f"{type(exc).__name__}: {str(exc)[:300]}"
     cache[key] = ok
+    cache[("why",) + key] = why
     return ok
 
 
-def _mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64) -> bool:
+def validation_failure(engine: GpuEngine | None, mode: str, fp64: bool, moving: bool = False) -> str:
+    """Why mode_validated said no ("" when it said yes or never ran the
+    family's test case): for reports and the test suite."""
+    if engine is None:
+        return ""
+    family = MODE_FAMILY.get(mode, "escape")
+    key = (family, fp64, "moving") if moving else (family, fp64)
+    return engine.__dict__.get("_self_test", {}).get(("why",) + key, "")
+
+
+def _mode_view_fails(engine, family, m, a, tmode, vp, st, kw, fp64) -> str:
+    """"" when the GPU kernel matches cdx on this view, else why not. In
+    float64 the kernel must also be mask-exact (every masked pixel as the
+    unmasked render): float64 is the precision Auto's fix-up renders
+    masked, and Apple's GL stack has been seen breaking that per program."""
     from app.session import render_map
     cpu = render_map(m, a, vp, st, tmode, **kw)
     plan = escape_plan(m, a, vp, st, tmode)
     if not plan.get("ok"):
-        return False
+        return f"no GPU plan: {plan.get('reason')}"
     extra = {}
     if family == "targets":
         plan = targets_plan(plan, kw["targets"], a,
                             "parameter" if tmode == "parameter_targets" else "julia")
     if family == "lyapunov":
         extra = {"lyapunov": kw["lyapunov"], "critical_index": 0}
-    out, _ = render_on_gpu(engine, Decision("gpu64" if fp64 else "gpu32"), plan, tmode, vp, st,
-                           extra=extra)
+    dec = Decision("gpu64" if fp64 else "gpu32")
+    out, _ = render_on_gpu(engine, dec, plan, tmode, vp, st, extra=extra)
+    if fp64:
+        n = vp.resolution
+        mask = (np.random.default_rng(11).random((n, n)) < 0.3).astype(np.uint8)
+        part, _ = render_on_gpu(engine, dec, plan, tmode, vp, st, mask=mask, extra=extra)
+        sel = mask == 1
+        full_l = np.moveaxis(np.asarray(out), 0, -1) if np.ndim(out) == 3 else np.asarray(out)[..., None]
+        part_l = np.moveaxis(np.asarray(part), 0, -1) if np.ndim(part) == 3 else np.asarray(part)[..., None]
+        diff = ~((full_l == part_l) | (np.isnan(full_l) & np.isnan(part_l)))
+        bad = int(np.any(diff, axis=-1)[sel].sum())
+        if bad:
+            return f"masked render differs on {bad} of {int(sel.sum())} pixels"
     if family in ("basin", "period"):   # labels only (the basin's step count is one)
         lo = out[0] * 1e6 + out[1] if family == "basin" else out[0] * 8 + out[1] + 2 * out[2] + 4 * out[3]
         lc = cpu[0] * 1e6 + cpu[1] if family == "basin" else cpu[0] * 8 + cpu[1] + 2 * cpu[2] + 4 * cpu[3]
@@ -958,5 +987,11 @@ def _mode_view_ok(engine, family, m, a, tmode, vp, st, kw, fp64) -> bool:
         rel = np.abs(vo - vc) / np.maximum(np.abs(vc), 1.0)
     rel = np.where((vo == vc) | (np.isnan(vo) & np.isnan(vc)), 0.0, rel)
     close = (rel <= MODE_TEST_REL[fp64]) & same
-    return (float(np.mean(same)) >= MODE_TEST_AGREE[fp64]
-            and float(np.mean(close)) >= MODE_TEST_AGREE[fp64])
+    agree_same, agree_close = float(np.mean(same)), float(np.mean(close))
+    if agree_same >= MODE_TEST_AGREE[fp64] and agree_close >= MODE_TEST_AGREE[fp64]:
+        return ""
+    worst = float(np.nanmax(np.where(same, rel, np.nan))) if same.any() else float("nan")
+    return (f"view {vp.center} scale {vp.scale:.3g}: labels agree {100 * agree_same:.2f} %, "
+            f"values within {MODE_TEST_REL[fp64]:g} {100 * agree_close:.2f} % (need "
+            f"{100 * MODE_TEST_AGREE[fp64]:.0f} %), worst rel {worst:.2e}, "
+            f"{int(np.isnan(vo).sum())} NaN on the GPU vs {int(np.isnan(vc).sum())} on cdx")
