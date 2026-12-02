@@ -736,6 +736,61 @@ def fallback_subprocess() -> None:
     print("FALLBACK_OK" if not bad else f"FALLBACK_BAD {bad}", flush=True)
 
 
+def exit_subprocess(how: str) -> None:
+    """Ends a process holding a GPU engine the ways that once crashed it
+    at exit ("Python quit unexpectedly": Qt aborting on a QThread destroyed
+    while running, or on GL objects destroyed from the main thread):
+    `noshutdown` renders and exits without shutting the engine down;
+    `midrender` shuts it down while another thread's long render runs."""
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication(sys.argv)   # noqa: F841 (kept alive)
+    engine = GpuEngine()
+    if not engine.available:
+        print(f"EXIT_SKIP {engine.info.reason}", flush=True)
+        return
+    st = cdx.RenderSettings()
+    st.max_iter = 200
+    vp = cdx.Viewport(complex(-0.5, 0), 1.5, 64)
+    plan = routing.escape_plan(M, 0j, vp, st, "parameter")
+    engine.render(routing.escape_job(plan, "parameter", vp, st, False))
+    if how == "midrender":
+        import threading
+        st.max_iter = 200000
+        big = cdx.Viewport(complex(-0.75, 0), 1.5, 2048)
+        plan = routing.escape_plan(M, 0j, big, st, "parameter")
+        outcome = []
+
+        def long_render():
+            try:
+                engine.render(routing.escape_job(plan, "parameter", big, st, False))
+                outcome.append("finished")
+            except GpuUnavailable as exc:
+                outcome.append(f"GpuUnavailable: {exc}")
+        worker = threading.Thread(target=long_render)
+        worker.start()
+        time.sleep(1.0)
+        t0 = time.perf_counter()
+        engine.shutdown()
+        worker.join(30)
+        print(f"EXIT_MIDRENDER {outcome} shutdown {time.perf_counter() - t0:.2f} s", flush=True)
+    print("EXIT_OK", flush=True)
+
+
+def test_exit() -> None:
+    print("\nProcess exit with a GPU engine (subprocesses):")
+    for how, what in (("noshutdown", "exiting without shutting the engine down"),
+                      ("midrender", "shutting down during a long render")):
+        out = subprocess.run([sys.executable, "-m", "app.gpu.test_gpu", "--exit", how],
+                             capture_output=True, text=True, timeout=300)
+        if "EXIT_SKIP" in out.stdout:
+            print(f"  [SKIP] {what}: {out.stdout.strip()}")
+            continue
+        detail = " ".join(l for l in out.stdout.splitlines() if l.startswith("EXIT_MIDRENDER"))
+        check(out.returncode == 0 and "EXIT_OK" in out.stdout and "Destroyed while" not in out.stderr,
+              f"{what}: exits cleanly (code {out.returncode}) {detail}"
+              + ("" if out.returncode == 0 else f" -- {out.stderr[-400:]}"))
+
+
 def test_fallback() -> None:
     print("\nCPU fallback (GPU forced unavailable, in a subprocess):")
     env = dict(os.environ, CDX_GPU_FORCE_UNAVAILABLE="1")
@@ -768,13 +823,16 @@ def main() -> None:
         test_engine(engine)
         engine.shutdown()
         test_window(app)
+        test_exit()
 
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else 'SOME CHECKS FAILED'} ({failures} failures)")
     sys.exit(1 if failures else 0)
 
 
 if __name__ == "__main__":
-    if "--fallback" in sys.argv:
+    if "--exit" in sys.argv:
+        exit_subprocess(sys.argv[sys.argv.index("--exit") + 1])
+    elif "--fallback" in sys.argv:
         fallback_subprocess()
     else:
         main()

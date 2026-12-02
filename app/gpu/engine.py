@@ -28,9 +28,11 @@ the parity tests on Mesa llvmpipe this way); the app never sets it.
 """
 from __future__ import annotations
 
+import atexit
 import concurrent.futures
 import os
 import queue
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -145,6 +147,7 @@ class GpuEngine:
         self._ready = threading.Event()
         self._info = GpuInfo(False, reason="not started")
         self._lock = threading.Lock()
+        self._stop = threading.Event()   # shutdown: the GL thread abandons its job at the next tile
         self._thread = None
         self._surface = None
         self.last_stats = JobStats()
@@ -167,25 +170,47 @@ class GpuEngine:
         self._surface.setFormat(_requested_format())
         self._surface.create()
         self._thread = _GlThread(self)
+        _LIVE_ENGINES.add(self)
+        # atexit runs newest first, and PySide registers its own teardown
+        # (which destroys every Qt object, the running QThread included)
+        # when the QApplication is created -- so re-register now, after it
+        atexit.unregister(_shutdown_live_engines)
+        atexit.register(_shutdown_live_engines)
         self._thread.start()
         self._ready.wait(30.0)
 
-    def shutdown(self, timeout_ms: int = 5000) -> None:
-        """Stops the GL thread (pending jobs fail with GpuUnavailable) and
-        releases the context on its own thread. Idempotent."""
+    def shutdown(self, timeout_ms: int = 30000) -> None:
+        """Stops the GL thread and releases the context on its own thread.
+        Pending jobs, and the one running (at its next ~100 ms tile), fail
+        with GpuUnavailable. Idempotent. Also runs at interpreter exit for
+        any engine nobody shut down (_shutdown_live_engines).
+
+        The thread must have FINISHED before its QThread is destroyed: Qt
+        aborts the process on "QThread: Destroyed while thread is still
+        running", and GL objects left alive get destroyed from the main
+        thread at exit (a fatal makeCurrent, or a segfault in
+        ~QOffscreenSurface) -- the three "Python quit unexpectedly" crashes.
+        So this waits for it, and if it ever does not finish in
+        `timeout_ms` (a hung driver), keeps it referenced rather than
+        destroying it running."""
         thread = self._thread
         if thread is None:
             return
         self._thread = None
-        self._queue.put(None)
-        thread.wait(timeout_ms)
-        while True:
+        _LIVE_ENGINES.discard(self)
+        self._stop.set()
+        while True:   # fail what is queued now; the stop marker goes in after
             try:
                 job = self._queue.get_nowait()
             except queue.Empty:
                 break
             if job is not None and not job.future.done():
                 job.future.set_exception(GpuUnavailable("GPU engine shut down"))
+        self._queue.put(None)
+        if not thread.wait(timeout_ms):
+            _UNFINISHED_THREADS.append(thread)
+            print(f"GpuEngine.shutdown: the GL thread did not finish in {timeout_ms} ms",
+                  file=sys.stderr, flush=True)
         with self._lock:
             self._info = GpuInfo(False, reason="shut down")
 
@@ -203,7 +228,7 @@ class GpuEngine:
         """Runs `job` on the GL thread: an (height, width, 4) float32 array,
         row 0 at the bottom, or None if it was cancelled. Raises
         GpuUnavailable or GpuShaderError."""
-        if not self.available or self._thread is None:
+        if not self.available or self._thread is None or self._stop.is_set():
             raise GpuUnavailable(self.info.reason or "no usable GPU")
         if job.fp64 and not self.info.fp64:
             raise GpuUnavailable("no GPU float64")
@@ -439,6 +464,8 @@ def _make_thread_class():
                 th_f = self.tile_h_hint.get(tw, max(1.0, TILE_FIRST_PIXELS / tw))
                 ty = 0
                 while ty < H:
+                    if self.engine._stop.is_set():
+                        raise GpuUnavailable("GPU engine shut down")
                     if job.cancel is not None and job.cancel.is_cancelled:
                         return None
                     th = int(max(1, min(TILE_MAX_HEIGHT, th_f, H - ty)))
@@ -523,6 +550,9 @@ def _make_thread_class():
                 job = self.engine._queue.get()
                 if job is None:
                     break
+                if self.engine._stop.is_set():
+                    job.future.set_exception(GpuUnavailable("GPU engine shut down"))
+                    continue
                 if not self.engine.available and self.ctx is None:
                     job.future.set_exception(GpuUnavailable(self.engine.info.reason))
                     continue
@@ -533,6 +563,23 @@ def _make_thread_class():
 
 
 _GlThreadClass = None
+# Strong references: an engine and its GL thread only reference each other,
+# so a weak set would let the garbage collector destroy the running thread.
+_LIVE_ENGINES: "set[GpuEngine]" = set()
+_UNFINISHED_THREADS: list = []   # GL threads that outlived shutdown's wait: never destroyed running
+
+
+def _shutdown_live_engines() -> None:
+    """At interpreter exit (registered by GpuEngine._start): an engine
+    nobody shut down (a script, a test that raised) is shut down here,
+    while Python and Qt are still intact. PySide's own teardown runs after
+    this and would otherwise destroy a running QThread and the GL thread's
+    objects from the main thread."""
+    for engine in list(_LIVE_ENGINES):
+        try:
+            engine.shutdown()
+        except Exception:
+            pass
 
 
 def _GlThread(engine: GpuEngine):
