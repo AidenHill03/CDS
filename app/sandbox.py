@@ -1098,7 +1098,7 @@ def _draw_point_label(painter: QPainter, pixel: QPointF, text: str, color: Overl
     rect = QRectF(pixel.x() + POINT_LABEL_OFFSET.x(), pixel.y() + POINT_LABEL_OFFSET.y() - h / 2, w, h)
     painter.setPen(QPen(theme.color("border_strong")))
     painter.setBrush(theme.color("overlay"))
-    painter.drawRoundedRect(rect, 6, 6)
+    painter.drawRect(rect)
     painter.setPen(QColor(*color))
     painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
     painter.restore()
@@ -2253,7 +2253,7 @@ class ImageView(QWidget):
         back.setAlphaF(0.55)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(back)
-        painter.drawRoundedRect(box, 4, 4)
+        painter.drawRect(box)
         fore = QColor(theme.color("amber" if self.pane.render_mode in PARAMETER_PLANE_MODES
                                   else "teal"))
         fore.setAlphaF(0.85)
@@ -2357,7 +2357,7 @@ class ImageView(QWidget):
             box = QRectF(x, y, w, h)
             painter.setPen(QPen(theme.color("border_strong"), 1))
             painter.setBrush(theme.color("overlay"))
-            painter.drawRoundedRect(box, 6, 6)
+            painter.drawRect(box)
             text_box = box.adjusted(pad, 0, -pad, 0)
             align = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
             if label:

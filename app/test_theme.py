@@ -130,6 +130,19 @@ def main() -> None:
     theme.set_invalid(edit, False)
     check(edit.property("invalid") is False, "and clears it")
 
+    print("\nsharp corners everywhere:")
+    radii = re.findall(r"border-radius:\s*([^;}]+)", theme.stylesheet())
+    check(radii and all(r.strip() in ("0", "0px") for r in radii),
+          f"every border-radius in the style sheet is 0 ({len(radii)} rules)")
+    rounded = [f"{path.relative_to(REPO)}:{n}" for path in ui_sources()
+               for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+               if "drawRoundedRect" in line or "addRoundedRect" in line
+               or re.search(r"border-radius:\s*[1-9]", line)]
+    check(not rounded, "no rounded rectangles are painted or styled anywhere else"
+          + (f": {rounded}" if rounded else ""))
+    check(theme.pill_radius() == 0 and theme.RADIUS_CONTROL == 0 and theme.RADIUS_FRAME == 0,
+          "the radius tokens are 0")
+
     print("\nno colors outside app/theme.py:")
     offenders = []
     for path in ui_sources():
