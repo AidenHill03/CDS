@@ -1,6 +1,6 @@
 """welcome.py -- the Welcome window (shown on startup; Help ▸ Welcome).
 
-A short tour of where things are in the 1.0 window, with a "Don't show
+A short tour of where things are in the 1.0 window (docs/guides/welcome.md), with a "Don't show
 again" checkbox. The choice is stored in the window's layout QSettings
 under WELCOME_KEY; SandboxWindow decides whether to show it on startup
 (should_show_welcome) and Help ▸ Welcome always reopens it.
@@ -15,7 +15,6 @@ from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QLabel, QPushButton,
                                QVBoxLayout, QWidget)
 
-from app import controls
 from app.version import PRODUCT_NAME
 
 WELCOME_KEY = "welcome/dont_show"
@@ -29,33 +28,11 @@ def should_show_welcome(settings: QSettings | None) -> bool:
     return str(settings.value(WELCOME_KEY, "false")).lower() != "true"
 
 
-def _keys(control_id: str, platform: str | None = None) -> str:
-    return controls.binding_label(controls.entry(control_id).binding, platform)
-
-
-def tour_html(platform: str | None = None) -> str:
-    """The tour, with each shortcut written for `platform` (default: running)."""
-    items = [
-        ("The two planes", "The parameter plane (left) and the dynamical plane (right). Click the "
-         "parameter plane to choose a; click the dynamical plane to seed an orbit. Drag to pan, "
-         "scroll or pinch to zoom."),
-        ("The header bar", "The map and its f(z) — click f(z) to edit the equation "
-         f"({_keys('app.edit_equation', platform)}) — and the value of a, which you can type "
-         "into directly."),
-        ("View", "Each plane's mode (Escape, Green's, Period, Lyapunov, …; "
-         f"{_keys('app.parameter_mode', platform)} and {_keys('app.dynamical_mode', platform)}), "
-         "the overlay layers, Couple or Single view, and Facts "
-         f"({_keys('app.facts', platform)}) about this map at this a."),
-        ("Points", "Find centres, bifurcation points and Misiurewicz points, mark pre-images, "
-         "and step an orbit in the Orbit window."),
-        ("Map and Render", f"The Library ({_keys('app.library', platform)}), the builders and "
-         "forms; rendering settings, colouring and the engine."),
-        ("Help", "Guides to each feature, and every control and shortcut "
-         f"({_keys('app.info', platform)})."),
-    ]
-    rows = "".join(f"<p><b>{title}</b><br>{text}</p>" for title, text in items)
-    return (f"<p>A sandbox for the dynamics of rational maps, on the Riemann sphere "
-            f"throughout. Here is where things are:</p>{rows}")
+def tour_text(platform: str | None = None) -> str:
+    """The tour (docs/guides/welcome.md, Markdown), each shortcut written
+    for `platform` (default: the running one)."""
+    from app.guides import welcome_markdown
+    return welcome_markdown(platform)
 
 
 class WelcomeDialog(QDialog):
@@ -80,9 +57,10 @@ class WelcomeDialog(QDialog):
         font.setBold(True)
         title.setFont(font)
         layout.addWidget(title)
-        self.tour = QLabel(tour_html(), self)
+        self.tour = QLabel(self)
         self.tour.setWordWrap(True)
-        self.tour.setTextFormat(Qt.TextFormat.RichText)
+        self.tour.setTextFormat(Qt.TextFormat.MarkdownText)
+        self.tour.setText(tour_text())
         layout.addWidget(self.tour)
         self.dont_show = QCheckBox("Don't show again", self)
         self.dont_show.setChecked(not should_show_welcome(settings) and settings is not None)

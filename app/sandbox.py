@@ -176,8 +176,8 @@ MODE_LABELS: dict[str, tuple[str, str]] = {
     "lyapunov": ("Lyapunov", "Lyapunov exponent χ of each starting point z's orbit: exact on "
                              "attracting cycles, finite-time elsewhere (Rendering ▸ Lyapunov)"),
     "parameter_lyapunov_exponent": ("L(a)", "L(a): the Lyapunov exponent of the measure of maximal "
-                                            "entropy, for each parameter a -- exact for a polynomial, "
-                                            "estimated along random backward orbits otherwise"),
+                                            "entropy, for each parameter a -- exact: log d + ΣG(c) for "
+                                            "a polynomial, DeMarco's formula otherwise"),
     "parameter_bifurcation": ("Bifurcation", "The bifurcation measure (1/2π)ΔL(a), log scale, with "
                                              "its total mass in the view"),
 }

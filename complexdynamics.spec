@@ -101,7 +101,7 @@ a = Analysis(
     # and Help ▸ Guides' offline pages and screenshots (app.guides).
     datas=[(str(repo_root / "app" / "resources" / "fonts"), "app/resources/fonts"),
            (str(repo_root / "app" / "resources" / "icons" / "default"), "app/resources/icons/default"),
-           (str(repo_root / "app" / "resources" / "guides"), "app/resources/guides")],
+           (str(repo_root / "docs" / "guides"), "docs/guides")],
     # The panel import in phoenix.py is inside a function; listed explicitly so
     # the module package and its kernel are collected however the analysis
     # treats that import.

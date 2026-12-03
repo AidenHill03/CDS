@@ -19,7 +19,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["HOME"] = tempfile.mkdtemp()   # never touch ~/.complexdynamics
 
-from PySide6.QtCore import QSettings, QUrl  # noqa: E402
+from PySide6.QtCore import QSettings, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QTextDocument  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -42,29 +42,52 @@ def main() -> None:
 
     print("guide pages:")
     check([k for k, _, _ in guides.GUIDES]
-          == ["equation", "modes", "points", "targets", "lyapunov", "rendering", "library"],
-          "one page per feature: Equation and forms, View modes, Points, Targets, "
-          "Lyapunov/L(a)/bifurcation, Rendering and engine, Library")
+          == ["planes", "formula", "modes", "points", "targets", "lyapunov", "rendering",
+              "library", "export"],
+          "one page per feature: Planes and navigation, Formula editor and forms, View modes, "
+          "Points, Targets, Lyapunov/L(a)/bifurcation, Rendering engine, Library, Export")
+    check(guides.GUIDES_DIR == Path(guides.__file__).resolve().parent.parent / "docs" / "guides",
+          "the pages are docs/guides/*.md in the repository")
     texts = {}
-    for key, title, file in guides.GUIDES:
+    for key, title, file in guides.GUIDES + [("welcome", "Welcome", "welcome.md")]:
         path = guides.GUIDES_DIR / file
         try:
-            html = guides.page_html(key)
+            md = (guides.welcome_markdown() if key == "welcome" else guides.page_markdown(key))
             ok = True
         except (KeyError, ValueError) as exc:
-            html, ok = "", False
+            md, ok = "", False
             print(f"      {file}: {exc!r}")
-        check(path.is_file() and ok and "$" not in html,
+        check(path.is_file() and ok and "$" not in md,
               f"{file}: renders, every $PLACEHOLDER filled from the code")
-        imgs = re.findall(r'<img src="([^"]+)"', html)
-        check(imgs and all((guides.GUIDES_DIR / src).is_file() for src in imgs),
-              f"{file}: has screenshots, and every one exists ({', '.join(imgs)})")
-        links = re.findall(r'href="guide:([a-z]+)"', html)
+        if key != "welcome":
+            check(md.lstrip().startswith(f"# {title}\n"), f"{file}: its heading is '{title}'")
+            imgs = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", md)
+            check(imgs and all((guides.GUIDES_DIR / src).is_file() for src in imgs),
+                  f"{file}: has screenshots, and every one exists ({', '.join(imgs)})")
+        links = re.findall(r"\]\(guide:([a-z]+)\)", md)
         check(all(link in guides.GUIDE_TITLES for link in links),
               f"{file}: every cross-link names a guide")
         doc = QTextDocument()
-        doc.setHtml(html)
+        doc.setMarkdown(md)
         texts[key] = doc.toPlainText()
+        check("<sub>" not in texts[key] and "<sup>" not in texts[key] and "**" not in texts[key],
+              f"{file}: Qt renders its markup (no raw tags or ** in the text)")
+
+    stale = ("Add pole", "Add zero", "Map ▸ Library", "View ▸ Facts", "Find bifurcation point",
+             "Find Misiurewicz point", "Show found ")
+    check(not any(s in t for t in texts.values() for s in stale if s != "Show found ")
+          and all("Show found " not in t or "Show found points" in t for t in texts.values()),
+          "no page names a control 1.0 moved or removed (Add pole/zero, Map ▸ Library, "
+          "View ▸ Facts, the old Find labels)")
+    check("implicit multiplication" in texts["formula"] and "common factor" in texts["formula"].lower(),
+          "Formula covers implicit multiplication and common-factor reduction")
+    check(all(f"{m}." in texts["modes"] for m in ("Escape", "Green's", "Period", "Cycles", "Basins")),
+          "View modes has a paragraph per mode")
+    check("Click the bar" in texts["points"] and "Run N" in texts["points"],
+          "Points describes the orbit bar on the dynamical plane")
+    check(all(w in texts["welcome"] for w in ("parameter plane", "dynamical plane", "Shift-drag",
+                                                 "command box", "Help ▸ Guides")),
+          "Welcome covers the two planes, pan/zoom/box zoom, the command box and the guides")
 
     from app import detection, lyapunov, settings, targets
     check(f"q ≤ {detection.MARK_ALL_MAX_Q}" in texts["points"]
@@ -95,7 +118,7 @@ def main() -> None:
           "Targets quotes the default chordal tolerance")
     check(all(name in texts["library"] for name in sandbox_module.PRESET_FAMILY_NAMES),
           "Library lists every preset family")
-    check(controls.binding_label(controls.entry("app.edit_equation").binding) in texts["equation"]
+    check(controls.binding_label(controls.entry("app.edit_equation").binding) in texts["formula"]
           and controls.binding_label(controls.entry("app.parameter_mode").binding) in texts["modes"],
           "shortcuts are written from the registry, for this platform")
 
@@ -114,7 +137,7 @@ def main() -> None:
         window.guide_actions[key].trigger()
         app.processEvents()
         browser = window.guides_panel.browser
-        img = re.findall(r'<img src="([^"]+)"', guides.page_html(key))[0]
+        img = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", guides.page_markdown(key))[0]
         loaded = browser.document().resource(QTextDocument.ResourceType.ImageResource, QUrl(img))
         check(window.guides_window.isVisible() and not window.guides_window.isModal()
               and window.guides_panel.current_topic() == key
@@ -126,7 +149,7 @@ def main() -> None:
     window.guides_window.hide()
 
     print("\nWelcome:")
-    from app.welcome import WELCOME_KEY, WelcomeDialog, should_show_welcome, tour_html
+    from app.welcome import WELCOME_KEY, WelcomeDialog, should_show_welcome, tour_text
     check(not should_show_welcome(None) and not window.maybe_show_welcome()
           and window.welcome_dialog is None,
           "a window without layout settings (tests, tools) never shows Welcome on its own")
@@ -139,8 +162,9 @@ def main() -> None:
           and not first.welcome_dialog.isModal()
           and first.welcome_dialog.windowTitle() == "Welcome to Project Phoenix",
           "on startup: 'Welcome to Project Phoenix', non-modal")
-    check("Points" in tour_html() and controls.binding_label(controls.entry("app.facts").binding)
-          in first.welcome_dialog.tour.text(),
+    check("Points" in tour_text() and controls.binding_label(controls.entry("app.facts").binding)
+          in first.welcome_dialog.tour.text()
+          and first.welcome_dialog.tour.textFormat() == Qt.TextFormat.MarkdownText,
           "the tour names the menus, with this platform's shortcuts")
     first.welcome_dialog.guides_button.click()
     check(first.guides_window.isVisible(), "Guides… opens Help ▸ Guides")

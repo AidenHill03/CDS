@@ -1,8 +1,8 @@
 """make_guide_screenshots.py -- regenerate the images in Help ▸ Guides.
 
 Builds the window offscreen (the plain sandbox: Approximation is off for 1.0)
-and saves one or two PNGs per guide into app/resources/guides/img/, named as
-the guides' <img> tags expect (app/test_guides.py checks every one exists).
+and saves one or two PNGs per guide into docs/guides/img/, named as the
+guides' image links expect (app/test_guides.py checks every one exists).
 Run it after a change to the UI the guides show:
 
     PYTHONPATH=cdx/build python tools/make_guide_screenshots.py
@@ -23,7 +23,7 @@ for p in (REPO, REPO / "tools"):
         sys.path.insert(0, str(p))
 os.environ["HOME"] = tempfile.mkdtemp()
 
-OUT = REPO / "app" / "resources" / "guides" / "img"
+OUT = REPO / "docs" / "guides" / "img"
 WIDTH = 760   # the guides' text column; images are scaled to it
 
 
@@ -63,6 +63,19 @@ def main() -> None:
 
     lib = window.library_panel
 
+    # Planes and navigation: the whole window on the Mandelbrot family, a
+    # chosen and an orbit seeded; then the command box with a query typed.
+    lib.load_family("mandelbrot")
+    window._apply_param_change(complex(-0.1226, 0.7449))
+    window.image_view2.seed_orbit(complex(0.1, 0.1))
+    window.image_view2.step_orbit(8)
+    save("planes", window_with(None))
+    window.image_view2.clear_orbit()
+    window.command_box.open()
+    window.command_box.field.setText("lyap")
+    save("command-box", window_with(window.command_box))
+    window.command_box.hide()
+
     # Equation and forms: the editor open under f(z), on McMullen's family
     # in partial fractions.
     lib.load_family("mcmullen2")
@@ -93,10 +106,13 @@ def main() -> None:
     window.wait_for_finder()
     window.image_view2.seed_orbit(complex(0.1, 0.1))
     window.image_view2.step_orbit(12)
+    window.image_view2.orbit_overlay.set_expanded(True)
     window.orbit_window.open()
-    window.orbit_window.move(window.mapToGlobal(QPoint(window.width() - 640, window.height() - 160)))
+    window.orbit_window.move(window.mapToGlobal(QPoint(40, window.height() - 190)))
     save("points", window_with(window.orbit_window))
     window.orbit_window.hide()
+    window.image_view2.orbit_overlay.set_expanded(False)
+    window.image_view2.clear_orbit()
     window.clear_found()
 
     # Targets: Newton's method for z^3 - 1 with its family preset (the three
@@ -138,6 +154,17 @@ def main() -> None:
     _settle(app, window)
     save("library", window.library_window.grab())
     window.library_window.hide()
+
+    # Export: the Export Image dialog on the parameter plane.
+    from app.sandbox import ExportImageDialog
+    window._set_focused_pane(window.pane)
+    dialog = ExportImageDialog(window.session, window.pane, window)
+    dialog.show()
+    _settle(app, window)
+    for _ in range(20):
+        app.processEvents()
+    save("export", dialog.grab())
+    dialog.close()
 
     window.shutdown(drain_ms=3000)
     window.close()
