@@ -74,6 +74,10 @@ struct FactoredForm {
     // re-multiplying 24 computed roots leaves ~1e-12 in every coefficient).
     // Empty for a form built by hand; expand() is used then.
     std::vector<Cplx> N, D;
+    // The largest remainder of those divisions, relative to the largest
+    // coefficient of the polynomial divided: ~eps when the cancelled
+    // factors really divide N and D, larger when they only nearly do.
+    double residual = 0.0;
 
     bool is_zero() const { return k == Cplx(0.0, 0.0); }
     int numerator_degree() const;        // sum of zero multiplicities

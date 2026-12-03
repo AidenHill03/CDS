@@ -193,10 +193,15 @@ def escape_plan(rational_map: cdx.RationalMap, param: complex, viewport: cdx.Vie
         plan["basin_points"], plan["basin_ids"] = pts, ids
         if len(pts) > 4 * glsl.MAX_SEEDS:
             plan["ok"], plan["reason"] = False, "too many attractor points for the GPU kernel"
+    if rational_map.pq_reduction().kind == "moving":
+        # P and Q share a factor that moves with a: the CPU divides it out at
+        # each a (RationalMap.pq_reduction); no closed form for the kernel
+        plan["ok"], plan["reason"] = False, COMMON_FACTOR_MOVES
     return plan
 
 
 MOVING_REASONS = ("critical point moves with a", "critical points move with a")
+COMMON_FACTOR_MOVES = "a common factor of P and Q moves with a"
 
 
 def _moving_plan(rational_map: cdx.RationalMap, plan: dict, mode: str, critical_index: int) -> None:

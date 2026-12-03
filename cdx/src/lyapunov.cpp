@@ -218,7 +218,18 @@ PixelLyapunov pixel_lyapunov(const CompiledMap& compiled, const InfinityStatus& 
 LyapunovExponent polynomial_lyapunov_exponent(const RationalMap& map, Cplx a, int max_iter) {
     LyapunovExponent out;
     std::vector<Cplx> coeffs;
-    if (!map.polynomial_coefficients(a, coeffs)) return out;
+    if (!map.polynomial_coefficients(a, coeffs)) {
+        // A common factor that moves with a (PQReduction::Kind::Moving): the
+        // map is a polynomial at this a once it cancels, e.g.
+        // (z - a)(z^2 + a)/(z - a) = z^2 + a.
+        if (map.pq_reduction().kind != PQReduction::Kind::Moving) return out;
+        std::vector<Cplx> N, D;
+        map.fraction(a, N, D);
+        while (!D.empty() && D.back() == Cplx(0.0, 0.0)) D.pop_back();
+        if (D.size() != 1) return out;
+        coeffs = N;
+        for (Cplx& c : coeffs) c /= D[0];
+    }
     while (!coeffs.empty() && coeffs.back() == Cplx(0.0, 0.0)) coeffs.pop_back();
     const int d = static_cast<int>(coeffs.size()) - 1;
     if (d < 2) return out;

@@ -320,6 +320,8 @@ PYBIND11_MODULE(cdx, m) {
         .def(py::init<>())
         .def_readwrite("point",      &FixedPoint::point)
         .def_readwrite("multiplier", &FixedPoint::multiplier)
+        .def_readwrite("multiplicity", &FixedPoint::multiplicity,
+                       "> 1: a multiple (parabolic) fixed point, reported once with multiplier 1.")
         .def("__repr__", [](const FixedPoint& fp) {
             return "<cdx.FixedPoint point=(" + std::to_string(fp.point.real()) + "," +
                    std::to_string(fp.point.imag()) + ") multiplier=(" +
@@ -497,6 +499,11 @@ PYBIND11_MODULE(cdx, m) {
              "substituted as a constant. Raises ValueError for a parse "
              "failure, an unresolvable/ambiguous active parameter, or a "
              "missing fixed value.")
+        .def("pq_common_factor", &RationalMap::pq_common_factor, py::arg("a"),
+             "The common factor of P and Q (as typed) that cancels at a: RootClusters.")
+        .def("pq_reduction", &RationalMap::pq_reduction, py::return_value_policy::copy,
+             "How a common factor of P and Q was handled (cdx.PQReduction): kind 'none', "
+             "'constant' (reduced once, for every a) or 'moving' (reduced per a by analysis).")
         .def("is_pq_backed", &RationalMap::is_pq_backed,
              "TRUE if this map was built via from_expression (or the lower-"
              "level from_canonical), not add_poly/add_pole -- poly_terms()/"
@@ -845,6 +852,20 @@ PYBIND11_MODULE(cdx, m) {
             return "<cdx.RootCluster (" + std::to_string(r.point.real()) + "," +
                    std::to_string(r.point.imag()) + ") x" + std::to_string(r.multiplicity) + ">";
         });
+    py::class_<PQReduction>(m, "PQReduction")
+        .def_property_readonly("kind", [](const PQReduction& r) {
+            switch (r.kind) {
+                case PQReduction::Kind::Constant: return std::string("constant");
+                case PQReduction::Kind::Moving: return std::string("moving");
+                default: return std::string("none");
+            }
+        })
+        .def_readonly("roots", &PQReduction::roots)
+        .def_readonly("multiplicities", &PQReduction::multiplicities)
+        .def_readonly("original_degree", &PQReduction::original_degree)
+        .def_readonly("reduced_polynomial", &PQReduction::reduced_polynomial)
+        .def_readonly("failure", &PQReduction::failure);
+
     py::class_<FactoredForm>(m, "FactoredForm")
         .def(py::init<>())
         .def_readwrite("k", &FactoredForm::k)
@@ -854,6 +875,7 @@ PYBIND11_MODULE(cdx, m) {
         .def_readonly("rel_tol", &FactoredForm::rel_tol)
         .def_readwrite("N", &FactoredForm::N)
         .def_readwrite("D", &FactoredForm::D)
+        .def_readonly("residual", &FactoredForm::residual)
         .def("is_zero", &FactoredForm::is_zero)
         .def("numerator_degree", &FactoredForm::numerator_degree)
         .def("denominator_degree", &FactoredForm::denominator_degree)

@@ -188,6 +188,13 @@ PolyZ poly_sub(const PolyZ& a, const PolyZ& b);
 PolyZ poly_mul(const PolyZ& a, const PolyZ& b);
 PolyZ poly_neg(const PolyZ& a);
 
+// p(z) / (z - r) by synthetic division, coefficient by coefficient (each
+// one stays an expression in the parameters): the quotient, and in
+// *remainder (if given) p(r) -- zero exactly when (z - r) divides p for
+// every parameter value. Used to cancel a common factor of P and Q whose
+// root does not move with the parameters (RationalMap::pq_reduction).
+PolyZ poly_div_linear(const PolyZ& p, Cplx r, ParamExprPtr* remainder = nullptr);
+
 // d/dz of a PolyZ: coefficient k becomes (k+1)*coeffs[k+1]. The empty PolyZ
 // (degree -infinity, i.e. identically 0) for a degree-<=0 input.
 PolyZ poly_deriv(const PolyZ& a);

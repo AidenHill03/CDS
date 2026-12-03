@@ -2,6 +2,7 @@
 // cdx/rational.cpp -- term-based rational map builder.
 // =============================================================================
 #include "cdx/rational.hpp"
+#include "cdx/forms.hpp"
 
 #include "cdx/roots.hpp"
 
@@ -339,6 +340,7 @@ void RationalMap::set_pq_backing(CanonicalRational cr) {
             "(see its own doc comment)");
     }
     pq_param_ = cr.parameters.empty() ? std::string() : cr.parameters[0];
+    reduce_common_factors(cr);   // before anything is derived from P and Q
     pq_dP_ = poly_deriv(cr.P);
     pq_dQ_ = poly_deriv(cr.Q);
     // Defaults for the authored-form fields (Stage 3): correct as-is for a
@@ -369,6 +371,215 @@ void RationalMap::set_pq_backing(CanonicalRational cr) {
         pq_constant_poles_ = pole_locations(Cplx(0.0, 0.0));   // flag still false: the real solve
         pq_poles_constant_ = true;
     }
+}
+
+// -----------------------------------------------------------------------------
+// Common factors of P and Q (PQReduction).
+//
+// The parser keeps the fraction as typed, so a common factor of P and Q
+// survives into every analysis built on them: ((z^2-1)/(2z-2))^2 reports
+// degree 4, critical points at the cancelled root, and P - zQ = (z-1)^4,
+// whose 4-fold root the root finder can only place to eps^(1/4) ~ 1e-4 --
+// four scattered "fixed points", two attracting and two repelling, where the
+// map has one parabolic fixed point.
+//
+// factor_fraction (forms.cpp) finds the common roots (each one the polished
+// mean of its cluster: a k-fold root's estimates are only good to
+// eps^(1/k), their mean to O(eps)). At 3 sample parameter values:
+//   * the same roots at all three -> Kind::Constant: (z - r)^m is divided
+//     out of P and Q SYMBOLICALLY (the coefficients stay expressions in a),
+//     once, and the reduced P/Q is what the map stores;
+//   * a common factor at all three that is not the same -> Kind::Moving:
+//     analysis reduces at its own a (pq_analysis_coeffs);
+//   * otherwise nothing: a cancellation at isolated a only (Kim at a = -1)
+//     is a degenerate parameter and is left as one.
+// A factor whose division leaves a remainder above kReduceResidual (it only
+// nearly divides) is not taken out; pq_reduction_.failure says so.
+// -----------------------------------------------------------------------------
+namespace {
+
+constexpr double kReduceResidual = 1e-9;     // relative remainder a true factor leaves (~eps)
+constexpr double kSameRootRel = 1e-7;        // the "same" common root at two sample a
+
+const Cplx kReductionSamples[3] = {Cplx(0.6180339887498949, 0.3819660112501051),
+                                   Cplx(-0.7071067811865476, 0.4142135623730951),
+                                   Cplx(0.2357022603955158, -1.1180339887498949)};
+
+// A root computed to ~eps: snap it to the nearest multiple of 2^-10 when it
+// is within rounding of one, so (z - 1) is divided out as exactly (z - 1).
+double snap_coordinate(double x, double scale) {
+    const double grid = 1024.0;
+    const double s = std::round(x * grid) / grid;
+    return std::abs(s - x) <= 64.0 * std::numeric_limits<double>::epsilon() * scale ? s : x;
+}
+
+Cplx snap_root(Cplx r) {
+    const double scale = std::max(1.0, std::abs(r));
+    return {snap_coordinate(r.real(), scale), snap_coordinate(r.imag(), scale)};
+}
+
+double max_abs(const std::vector<Cplx>& v) {
+    double m = 0.0;
+    for (const Cplx& c : v) m = std::max(m, std::abs(c));
+    return m;
+}
+
+}  // namespace
+
+void RationalMap::reduce_common_factors(CanonicalRational& cr) {
+    pq_reduction_ = PQReduction{};
+    const int samples = pq_param_.empty() ? 1 : 3;
+    std::vector<std::vector<RootCluster>> found(samples);
+    int original_degree = 0;
+    bool reduced_polynomial = true;
+    for (int s = 0; s < samples; ++s) {
+        const auto params = pq_binding(pq_param_, kReductionSamples[s]);
+        const std::vector<Cplx> N = eval_coeffs(cr.P, params), D = eval_coeffs(cr.Q, params);
+        if (max_abs(D) == 0.0 || max_abs(N) == 0.0) return;
+        original_degree = std::max(original_degree, std::max(effective_degree(Polynomial{N}),
+                                                             effective_degree(Polynomial{D})));
+        const FactoredForm F = factor_fraction(N, D);
+        found[s] = F.cancelled;
+        if (found[s].empty()) return;   // none at a generic a: nothing to reduce
+        reduced_polynomial = reduced_polynomial && F.poles.empty() && F.numerator_degree() >= 2;
+    }
+    pq_reduction_.original_degree = original_degree;
+
+    // The roots common to every sample (the same root, cancelling at least
+    // m times at each): the factor that does not move with a.
+    std::vector<Cplx> roots;
+    std::vector<int> mults;
+    int moving_mult = 0;
+    for (const RootCluster& c : found[0]) {
+        int m = c.multiplicity;
+        Cplx sum = c.point;
+        bool everywhere = true;
+        for (int s = 1; s < samples && everywhere; ++s) {
+            const RootCluster* hit = nullptr;
+            for (const RootCluster& o : found[s])
+                if (std::abs(o.point - c.point) <= kSameRootRel * std::max(1.0, std::abs(c.point))) hit = &o;
+            if (!hit) { everywhere = false; break; }
+            m = std::min(m, hit->multiplicity);
+            sum += hit->point;
+        }
+        if (everywhere) {
+            roots.push_back(snap_root(sum / static_cast<double>(samples)));
+            mults.push_back(m);
+            moving_mult += c.multiplicity - m;
+        } else {
+            moving_mult += c.multiplicity;
+        }
+    }
+
+    if (!roots.empty()) {
+        PolyZ P = cr.P, Q = cr.Q;
+        double worst = 0.0;
+        for (std::size_t i = 0; i < roots.size(); ++i)
+            for (int t = 0; t < mults[i]; ++t)
+                for (PolyZ* poly : {&P, &Q}) {
+                    ParamExprPtr rem;
+                    PolyZ q = poly_div_linear(*poly, roots[i], &rem);
+                    for (int s = 0; s < samples; ++s) {
+                        const auto params = pq_binding(pq_param_, kReductionSamples[s]);
+                        const double big = max_abs(eval_coeffs(*poly, params));
+                        if (big > 0.0) worst = std::max(worst, std::abs(rem->eval(params)) / big);
+                    }
+                    *poly = std::move(q);
+                }
+        if (worst <= kReduceResidual) {
+            cr.P = std::move(P);
+            cr.Q = std::move(Q);
+            pq_reduction_.kind = PQReduction::Kind::Constant;
+            pq_reduction_.roots = roots;
+            pq_reduction_.multiplicities = mults;
+        } else {
+            std::ostringstream os;
+            os << "a common factor of P and Q was found, but dividing it out leaves a remainder "
+               << worst << " (relative): not reduced";
+            pq_reduction_.failure = os.str();
+            return;
+        }
+    }
+    if (samples > 1 && moving_mult > 0) {
+        // Every sample had more cancellation than the constant factor: a
+        // factor that moves with a. (Present at all three generic samples,
+        // so not an isolated degenerate parameter.)
+        bool all = true;
+        for (int s = 1; s < samples; ++s) {
+            int total = 0;
+            for (const RootCluster& c : found[s]) total += c.multiplicity;
+            int constant = 0;
+            for (int m : mults) constant += m;
+            if (total - constant <= 0) all = false;
+        }
+        if (all && pq_reduction_.kind == PQReduction::Kind::None) {
+            pq_reduction_.kind = PQReduction::Kind::Moving;
+            pq_reduction_.reduced_polynomial = reduced_polynomial;
+        }
+        else if (all)
+            pq_reduction_.failure = "a further common factor moves with a: not reduced per a "
+                                    "on top of the constant one";
+    }
+}
+
+namespace {
+// The per-a reduction of a Kind::Moving map, memoized per thread for the
+// last (map, a): analysis calls at one a (degree, poles, critical and fixed
+// points) all ask for it, and a render's pixels each ask at their own a.
+struct MovingCache {
+    const void* key = nullptr;
+    Cplx a{std::numeric_limits<double>::quiet_NaN(), 0.0};
+    std::vector<Cplx> P, Q;
+};
+thread_local MovingCache tl_moving_cache;
+
+std::vector<Cplx> numeric_deriv(const std::vector<Cplx>& c) {
+    std::vector<Cplx> d;
+    for (std::size_t k = 1; k < c.size(); ++k) d.push_back(c[k] * static_cast<double>(k));
+    return d;
+}
+}  // namespace
+
+std::vector<RootCluster> RationalMap::pq_common_factor(Cplx a) const {
+    std::vector<RootCluster> out;
+    if (!pq_) return out;
+    if (pq_reduction_.kind == PQReduction::Kind::Constant) {
+        for (std::size_t i = 0; i < pq_reduction_.roots.size(); ++i)
+            out.push_back({pq_reduction_.roots[i], pq_reduction_.multiplicities[i], 0.0});
+    } else if (pq_reduction_.kind == PQReduction::Kind::Moving) {
+        const auto params = pq_binding(pq_param_, a);
+        out = factor_fraction(eval_coeffs(pq_->P, params), eval_coeffs(pq_->Q, params)).cancelled;
+    }
+    return out;
+}
+
+void RationalMap::pq_analysis_coeffs(Cplx a, std::vector<Cplx>& P, std::vector<Cplx>& Q,
+                                     std::vector<Cplx>* dP, std::vector<Cplx>* dQ) const {
+    const auto params = pq_binding(pq_param_, a);
+    if (pq_reduction_.kind != PQReduction::Kind::Moving) {
+        P = eval_coeffs(pq_->P, params);
+        Q = eval_coeffs(pq_->Q, params);
+        if (dP) *dP = eval_coeffs(pq_dP_, params);
+        if (dQ) *dQ = eval_coeffs(pq_dQ_, params);
+        return;
+    }
+    MovingCache& c = tl_moving_cache;
+    if (c.key != pq_.get() || !(c.a == a)) {
+        std::vector<Cplx> N = eval_coeffs(pq_->P, params), D = eval_coeffs(pq_->Q, params);
+        const FactoredForm f = factor_fraction(N, D);
+        if (!f.cancelled.empty() && f.residual <= kReduceResidual && !f.N.empty() && !f.D.empty()) {
+            N = f.N;
+            D = f.D;
+        }
+        c.key = pq_.get();
+        c.a = a;
+        c.P = std::move(N);
+        c.Q = std::move(D);
+    }
+    P = c.P;
+    Q = c.Q;
+    if (dP) *dP = numeric_deriv(P);
+    if (dQ) *dQ = numeric_deriv(Q);
 }
 
 RationalMap RationalMap::from_canonical(CanonicalRational cr, std::string name) {
@@ -584,7 +795,22 @@ void RationalMap::remove_pole(std::size_t i) {
 void RationalMap::clear() { poly_.clear(); pole_.clear(); }
 
 // -----------------------------------------------------------------------------
+namespace {
+Cplx horner_c(const std::vector<Cplx>& c, Cplx z) {
+    Cplx v(0.0, 0.0);
+    for (std::size_t i = c.size(); i-- > 0;) v = v * z + c[i];
+    return v;
+}
+}  // namespace
+
 Cplx RationalMap::eval(Cplx z, Cplx a) const {
+    if (pq_ && pq_reduction_.kind == PQReduction::Kind::Moving) {   // reduced at a: see pq_analysis_coeffs
+        std::vector<Cplx> P, Q;
+        pq_analysis_coeffs(a, P, Q);
+        const Cplx den = horner_c(Q, z);
+        if (den == Cplx(0.0, 0.0)) return Cplx(1e300, 0.0);
+        return horner_c(P, z) / den;
+    }
     if (pq_) {
         const auto params = pq_binding(pq_param_, a);
         const Cplx num = pq_->P.eval(z, params);
@@ -611,6 +837,13 @@ Cplx RationalMap::eval(Cplx z, Cplx a) const {
 }
 
 Cplx RationalMap::deriv(Cplx z, Cplx a) const {
+    if (pq_ && pq_reduction_.kind == PQReduction::Kind::Moving) {
+        std::vector<Cplx> P, Q, dP, dQ;
+        pq_analysis_coeffs(a, P, Q, &dP, &dQ);
+        const Cplx q = horner_c(Q, z);
+        if (q == Cplx(0.0, 0.0)) return Cplx(1e300, 0.0);
+        return (horner_c(dP, z) * q - horner_c(P, z) * horner_c(dQ, z)) / (q * q);
+    }
     if (pq_) {
         // (P'Q - PQ') / Q^2, closed form -- pq_dP_/pq_dQ_ are precomputed
         // once (set_pq_backing), not rebuilt symbolically on every call.
@@ -691,17 +924,33 @@ void horner2(const std::vector<Cplx>& c, Cplx z, Cplx& p, Cplx& dp, Cplx& ddp) {
 MapJet RationalMap::jet(Cplx z, Cplx a) const {
     MapJet j;
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
         std::vector<Cplx> P, Pa, Q, Qa;
-        for (const auto& c : pq_->P.coeffs) {
-            auto d = dual_eval(*c, params, pq_param_);
-            P.push_back(d.first);
-            Pa.push_back(d.second);
-        }
-        for (const auto& c : pq_->Q.coeffs) {
-            auto d = dual_eval(*c, params, pq_param_);
-            Q.push_back(d.first);
-            Qa.push_back(d.second);
+        if (pq_reduction_.kind == PQReduction::Kind::Moving) {
+            // Reduced at a; d/da by a central difference of the reduced
+            // coefficients (the cancelled root moves with a, so there is no
+            // single symbolic P/Q to differentiate). ~1e-10 relative.
+            const double h = 1e-6 * std::max(1.0, std::abs(a));
+            std::vector<Cplx> Pp, Qp, Pm, Qm;
+            pq_analysis_coeffs(a + h, Pp, Qp);
+            pq_analysis_coeffs(a - h, Pm, Qm);
+            pq_analysis_coeffs(a, P, Q);
+            if (Pp.size() != P.size() || Pm.size() != P.size() || Qp.size() != Q.size()
+                || Qm.size() != Q.size())
+                return j;
+            for (std::size_t k = 0; k < P.size(); ++k) Pa.push_back((Pp[k] - Pm[k]) / (2.0 * h));
+            for (std::size_t k = 0; k < Q.size(); ++k) Qa.push_back((Qp[k] - Qm[k]) / (2.0 * h));
+        } else {
+            const auto params = pq_binding(pq_param_, a);
+            for (const auto& c : pq_->P.coeffs) {
+                auto d = dual_eval(*c, params, pq_param_);
+                P.push_back(d.first);
+                Pa.push_back(d.second);
+            }
+            for (const auto& c : pq_->Q.coeffs) {
+                auto d = dual_eval(*c, params, pq_param_);
+                Q.push_back(d.first);
+                Qa.push_back(d.second);
+            }
         }
         Cplx p, p1, p2, q, q1, q2, pa, pa1, pa2, qa, qa1, qa2;
         horner2(P, z, p, p1, p2);
@@ -776,9 +1025,7 @@ bool RationalMap::has_parameter() const {
 
 void RationalMap::fraction(Cplx a, std::vector<Cplx>& N, std::vector<Cplx>& D) const {
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        N = eval_coeffs(pq_->P, params);
-        D = eval_coeffs(pq_->Q, params);
+        pq_analysis_coeffs(a, N, D);
         return;
     }
     const ClearedFraction frac = own_fraction(poly_, pole_, a);
@@ -789,13 +1036,16 @@ void RationalMap::fraction(Cplx a, std::vector<Cplx>& N, std::vector<Cplx>& D) c
 // -----------------------------------------------------------------------------
 bool RationalMap::pq_coefficients(Cplx a, std::vector<Cplx>& P, std::vector<Cplx>& Q) const {
     if (!pq_) return false;
-    const auto params = pq_binding(pq_param_, a);
-    P = eval_coeffs(pq_->P, params);
-    Q = eval_coeffs(pq_->Q, params);
+    pq_analysis_coeffs(a, P, Q);
     return true;
 }
 
 CompiledMap RationalMap::compile(Cplx a) const {
+    if (pq_ && pq_reduction_.kind == PQReduction::Kind::Moving) {
+        CompiledMap c;
+        compile_into(a, c);
+        return c;
+    }
     if (pq_) {
         CompiledMap c;
         c.is_pq_ = true;
@@ -919,6 +1169,14 @@ void RationalMap::compile_into(Cplx a, CompiledMap& c) const {
     c.pi_.clear();
     c.qr_.clear();
     c.qi_.clear();
+    if (pq_ && pq_reduction_.kind == PQReduction::Kind::Moving) {   // reduced at a: see pq_analysis_coeffs
+        c.is_pq_ = true;
+        std::vector<Cplx> P, Q;
+        pq_analysis_coeffs(a, P, Q);
+        for (const Cplx& v : P) { c.pr_.push_back(v.real()); c.pi_.push_back(v.imag()); }
+        for (const Cplx& v : Q) { c.qr_.push_back(v.real()); c.qi_.push_back(v.imag()); }
+        return;
+    }
     if (pq_) {
         c.is_pq_ = true;
         thread_local std::map<std::string, Cplx> params;
@@ -954,10 +1212,9 @@ void RationalMap::compile_into(Cplx a, CompiledMap& c) const {
 // -----------------------------------------------------------------------------
 int RationalMap::degree(Cplx a) const {
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        const int p_deg = effective_degree(Polynomial{eval_coeffs(pq_->P, params)});
-        const int q_deg = effective_degree(Polynomial{eval_coeffs(pq_->Q, params)});
-        return std::max(p_deg, q_deg);
+        std::vector<Cplx> P, Q;
+        pq_analysis_coeffs(a, P, Q);
+        return std::max(effective_degree(Polynomial{P}), effective_degree(Polynomial{Q}));
     }
 
     // Clearing denominators: the denominator is the product of (z-p_j)^m_j
@@ -992,6 +1249,10 @@ bool RationalMap::is_polynomial_structurally() const {
         // STRUCTURAL degree (coefficient count - 1) is >= 2. Both are
         // parameter-independent: which coefficient SLOTS exist doesn't
         // depend on evaluating any of them.
+        // A factor that moves with a cancels per a (pq_analysis_coeffs);
+        // whether what is left is a polynomial was settled from the
+        // generic samples when it was detected.
+        if (pq_reduction_.kind == PQReduction::Kind::Moving) return pq_reduction_.reduced_polynomial;
         if (pq_->Q.coeffs.size() > 1) return false;
         return pq_->P.coeffs.size() >= 3;
     }
@@ -1007,8 +1268,9 @@ bool RationalMap::is_polynomial_structurally() const {
 std::vector<Cplx> RationalMap::pole_locations(Cplx a) const {
     if (pq_) {
         if (pq_poles_constant_) return pq_constant_poles_;   // see set_pq_backing
-        const auto params = pq_binding(pq_param_, a);
-        const std::vector<Cplx> raw = roots(Polynomial{eval_coeffs(pq_->Q, params)});
+        std::vector<Cplx> Pa, Qa;
+        pq_analysis_coeffs(a, Pa, Qa);
+        const std::vector<Cplx> raw = roots(Polynomial{Qa});
         // roots() returns WITH multiplicity (a double pole comes back as
         // two numerically-close, not necessarily bit-identical, estimates
         // -- same Aberth-Ehrlich degradation distinct_critical_points()'s
@@ -1047,9 +1309,8 @@ std::vector<Cplx> RationalMap::pole_locations(Cplx a) const {
 
 std::vector<int> RationalMap::pole_orders(Cplx a) const {
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        const std::vector<Cplx> P = eval_coeffs(pq_->P, params);
-        const std::vector<Cplx> Q = eval_coeffs(pq_->Q, params);
+        std::vector<Cplx> P, Q;
+        pq_analysis_coeffs(a, P, Q);
         std::vector<int> out;
         for (Cplx p : pole_locations(a)) {
             const int d_order = vanishing_order(Q, p);
@@ -1077,11 +1338,8 @@ std::vector<int> RationalMap::pole_orders(Cplx a) const {
 // without duplicating this construction a second time.
 std::vector<Cplx> RationalMap::deriv_numerator_poly(Cplx a) const {
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        const std::vector<Cplx> P = eval_coeffs(pq_->P, params);
-        const std::vector<Cplx> Q = eval_coeffs(pq_->Q, params);
-        const std::vector<Cplx> dP = eval_coeffs(pq_dP_, params);
-        const std::vector<Cplx> dQ = eval_coeffs(pq_dQ_, params);
+        std::vector<Cplx> P, Q, dP, dQ;
+        pq_analysis_coeffs(a, P, Q, &dP, &dQ);
         return poly_add(poly_mul(dP, Q), poly_negate(poly_mul(P, dQ)));
     }
 
@@ -1115,9 +1373,8 @@ std::vector<Cplx> RationalMap::assemble_critical_points(Cplx a,
     const std::vector<Cplx> poles = pole_locations(a);
 
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        const std::vector<Cplx> P = eval_coeffs(pq_->P, params);
-        const std::vector<Cplx> Q = eval_coeffs(pq_->Q, params);
+        std::vector<Cplx> P, Q;
+        pq_analysis_coeffs(a, P, Q);
 
         // ---- each pole of TRUE local order m contributes multiplicity m-1 --
         for (Cplx p : poles) {
@@ -1700,9 +1957,8 @@ bool RationalMap::polynomial_coefficients(Cplx a, std::vector<Cplx>& out) const 
     if (!is_polynomial_structurally()) return false;
     std::vector<Cplx> c;
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        c = eval_coeffs(pq_->P, params);
-        const std::vector<Cplx> Q = eval_coeffs(pq_->Q, params);
+        std::vector<Cplx> Q;
+        pq_analysis_coeffs(a, c, Q);
         const Cplx q0 = Q.empty() ? Cplx(1.0, 0.0) : Q[0];
         if (q0 != Cplx(1.0, 0.0)) for (Cplx& v : c) v /= q0;
     } else {
@@ -1725,9 +1981,8 @@ bool RationalMap::polynomial_coefficients(Cplx a, std::vector<Cplx>& out) const 
 // SAME polynomial to Newton-refine against.
 std::vector<Cplx> RationalMap::fixed_point_poly(Cplx a) const {
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        const std::vector<Cplx> P = eval_coeffs(pq_->P, params);
-        const std::vector<Cplx> Q = eval_coeffs(pq_->Q, params);
+        std::vector<Cplx> P, Q;
+        pq_analysis_coeffs(a, P, Q);
         return poly_add(P, poly_negate(poly_shift(Q, 1)));
     }
     const ClearedFraction frac = own_fraction(poly_, pole_, a);
@@ -1739,10 +1994,57 @@ std::vector<Cplx> RationalMap::fixed_point_poly(Cplx a) const {
 // found) when R(infinity) == infinity -- shared by the cold fixed_points()
 // path and Stage 2's fixed_points_continued for the same reason
 // assemble_critical_points is shared above.
+namespace {
+// A k-fold fixed point comes back from the root finder as k estimates about
+// eps^(1/k) apart. Report it once: its polished cluster point (root_clusters,
+// forms.cpp), multiplicity k, multiplier exactly 1 (f(z) - z has a multiple
+// root iff f'(z) = 1). Only within kMultipleBound * eps^(1/k): distinct
+// near-parabolic fixed points farther apart than that are real and stay
+// separate. Candidates are left untouched (bit-identical) unless two lie
+// within 1e-2 of each other, so a generic map pays nothing for this.
+constexpr double kMultipleBound = 16.0;
+
+void merge_multiple_fixed_points(const std::vector<Cplx>& fixed_poly, std::vector<FixedPoint>& pts) {
+    bool close = false;
+    for (std::size_t i = 0; i < pts.size() && !close; ++i)
+        for (std::size_t j = i + 1; j < pts.size(); ++j) {
+            const double scale = std::max(1.0, std::max(std::abs(pts[i].point), std::abs(pts[j].point)));
+            if (std::abs(pts[i].point - pts[j].point) < 1e-2 * scale) { close = true; break; }
+        }
+    if (!close) return;
+    const double eps = std::numeric_limits<double>::epsilon();
+    for (const RootCluster& c : root_clusters(fixed_poly)) {
+        if (c.multiplicity < 2) continue;
+        const double bound = kMultipleBound * std::pow(eps, 1.0 / c.multiplicity)
+                             * std::max(1.0, std::abs(c.point));
+        std::vector<std::pair<double, std::size_t>> near;
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            if (pts[i].multiplicity != 1) continue;
+            const double d = std::abs(pts[i].point - c.point);
+            if (d <= bound) near.push_back({d, i});
+        }
+        if (static_cast<int>(near.size()) < c.multiplicity) continue;
+        std::sort(near.begin(), near.end());
+        near.resize(static_cast<std::size_t>(c.multiplicity));
+        std::size_t first = pts.size();
+        for (const auto& n : near) first = std::min(first, n.second);
+        std::vector<FixedPoint> merged;
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            bool gone = false;
+            for (const auto& n : near) if (n.second == i) gone = true;
+            if (i == first) merged.push_back({c.point, Cplx(1.0, 0.0), c.multiplicity});
+            else if (!gone) merged.push_back(pts[i]);
+        }
+        pts = std::move(merged);
+    }
+}
+}  // namespace
+
 std::vector<FixedPoint> RationalMap::assemble_fixed_points(
     Cplx a, const std::vector<Cplx>& finite_candidates) const {
     std::vector<FixedPoint> out;
     for (Cplx z : finite_candidates) out.push_back({z, deriv(z, a)});
+    if (out.size() >= 2) merge_multiple_fixed_points(fixed_point_poly(a), out);
 
     // Infinity is fixed iff R(infinity) == infinity, i.e. the numerator
     // degree p exceeds the denominator degree q after clearing
@@ -1753,9 +2055,8 @@ std::vector<FixedPoint> RationalMap::assemble_fixed_points(
     // with multiplier 0 is by definition also critical) and D_lead/N_lead
     // when p-q == 1 (an ordinary, non-critical fixed point at infinity).
     if (pq_) {
-        const auto params = pq_binding(pq_param_, a);
-        const std::vector<Cplx> P = eval_coeffs(pq_->P, params);
-        const std::vector<Cplx> Q = eval_coeffs(pq_->Q, params);
+        std::vector<Cplx> P, Q;
+        pq_analysis_coeffs(a, P, Q);
         const int p_deg = effective_degree(Polynomial{P});
         const int q_deg = effective_degree(Polynomial{Q});
         if (p_deg > q_deg) {

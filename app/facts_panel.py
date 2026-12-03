@@ -139,6 +139,15 @@ def _format_magnitude(z: complex) -> str:
     return f"{abs(z):.6g}"
 
 
+def _classify_fixed(fp) -> str:
+    """_classify, with a multiple fixed point (cdx reports it once, with
+    multiplier exactly 1) said as such: "parabolic, ×2"."""
+    mult = int(getattr(fp, "multiplicity", 1))
+    if mult > 1:
+        return f"parabolic, ×{mult}"
+    return _classify(fp.multiplier)
+
+
 def _classify(multiplier: complex) -> str:
     m = abs(multiplier)
     if m == 0.0:
@@ -225,7 +234,8 @@ def facts_to_dict(session, render_mode: str, viewport: cdx.Viewport) -> dict:
                             for point, mult in critical_groups],
         "fixed_points": [{"point": c(fp.point), "multiplier": c(fp.multiplier),
                           "multiplier_magnitude": abs(fp.multiplier),
-                          "classification": _classify(fp.multiplier)}
+                          "multiplicity": int(getattr(fp, "multiplicity", 1)),
+                          "classification": _classify_fixed(fp)}
                          for fp in facts.fixed_points],
         "attracting_cycles": [{"period": cyc.period, "multiplier": c(cyc.multiplier),
                                "multiplier_magnitude": abs(cyc.multiplier),
@@ -305,6 +315,13 @@ class FactsPanel(QWidget):
             name.setProperty("role", "muted")
             summary.addRow(name, value)
         summary_box.addLayout(summary)
+        # P and Q share a factor: everything above is for the reduced map.
+        self._reduction_label = QLabel()
+        self._reduction_label.setProperty("role", "caption")
+        self._reduction_label.setWordWrap(True)
+        self._reduction_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._reduction_label.hide()
+        summary_box.addWidget(self._reduction_label)
         layout.addLayout(summary_box)
 
         # ---- found in the parameter plane (filled by the finders) ------------------------
@@ -512,8 +529,18 @@ class FactsPanel(QWidget):
         self._facts = self.session.dynamical_facts()
         self._render_facts()
 
+    def reduction_text(self) -> str:
+        return self._reduction_label.text() if self._reduction_label.isVisibleTo(self) else ""
+
     def _render_facts(self) -> None:
         facts = self._facts
+        from app.forms import reduction_note
+        try:
+            note = reduction_note(self.session.map, self.session.param)
+        except (ValueError, RuntimeError):
+            note = ""
+        self._reduction_label.setText(note)
+        self._reduction_label.setVisible(bool(note))
         self._degree_label.setText(str(facts.degree))
         self._degree_label.setAccessibleName(f"Degree: {facts.degree}")
         groups = _critical_points_with_multiplicity(self.session.map, self.session.param)
@@ -595,7 +622,7 @@ class FactsPanel(QWidget):
             table.setItem(row, 0, _cell(fp.point))
             table.setItem(row, 1, _cell(fp.multiplier))
             table.setItem(row, 2, QTableWidgetItem(_format_magnitude(fp.multiplier)))
-            table.setItem(row, 3, QTableWidgetItem(_classify(fp.multiplier)))
+            table.setItem(row, 3, QTableWidgetItem(_classify_fixed(fp)))
             points.append(fp.point)
         self._row_points[id(table)] = points
         self._apply_row_tooltips(table)

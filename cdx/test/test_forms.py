@@ -219,18 +219,31 @@ check([r.multiplicity for r in cdx.root_clusters([0, 0, 2])] == [2],
       "2 z^2: one double root at 0")
 
 print("=== cancellation ===")
-F = cdx.factored_form(from_expr("(z^2-1)/(z-1)"), 0j)
-check(len(F.cancelled) == 1 and close(F.cancelled[0].point, 1, 1e-12) and F.cancelled[0].multiplicity == 1
-      and len(F.zeros) == 1 and close(F.zeros[0].point, -1, 1e-12) and not F.poles and F.degree() == 1,
-      "(z^2-1)/(z-1): cancels (z - 1), reduced map z + 1")
-F = cdx.factored_form(from_expr("(z-a)^3/((z-a)*(z+2))"), 0.5 + 0j)
-check(len(F.cancelled) == 1 and F.cancelled[0].multiplicity == 1
+# A factor P and Q share at every a is cancelled by the map itself
+# (RationalMap::pq_reduction, test_cancellation.py), so the factored form
+# already sees the reduced map; only an isolated shared root is left for
+# factor_fraction to report as cancelled.
+m = from_expr("(z^2-1)/(z-1)")
+F = cdx.factored_form(m, 0j)
+red = m.pq_reduction()
+check(red.kind == "constant" and close(red.roots[0], 1, 1e-12) and list(red.multiplicities) == [1]
+      and not F.cancelled and len(F.zeros) == 1 and close(F.zeros[0].point, -1, 1e-12)
+      and not F.poles and F.degree() == 1,
+      "(z^2-1)/(z-1): the map cancels (z - 1); factored form is z + 1")
+m = from_expr("(z-a)^3/((z-a)*(z+2))")
+F = cdx.factored_form(m, 0.5 + 0j)
+common = m.pq_common_factor(0.5 + 0j)
+check(m.pq_reduction().kind == "moving" and len(common) == 1 and common[0].multiplicity == 1
       and [(round(z.point.real, 9), z.multiplicity) for z in F.zeros] == [(0.5, 2)]
       and len(F.poles) == 1 and F.degree() == 2,
-      "(z-a)^3/((z-a)(z+2)): one factor cancelled, double zero left")
+      "(z-a)^3/((z-a)(z+2)): one moving factor cancelled, double zero left")
 P = cdx.partial_fractions(F)
 check(len(P.parts) == 1 and close(P.parts[0].r[0], 6.25, 1e-12),
       "...and its partial fractions use the reduced map (r = (-2-1/2)^2 = 6.25)")
+
+F = cdx.factored_form(from_expr("(z^2+a)/(z^2-1)"), -1 + 0j)
+check(sorted(round(c.point.real, 9) for c in F.cancelled) == [-1.0, 1.0] and F.degree() == 0,
+      "Kim at a = -1 (an isolated shared root): factor_fraction still reports both cancelled")
 
 print("=== hand-built partial fractions survive the round trip ===")
 P0 = cdx.PartialFractions()

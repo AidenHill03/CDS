@@ -193,6 +193,26 @@ PolyZ poly_neg(const PolyZ& a) {
     return out;
 }
 
+PolyZ poly_div_linear(const PolyZ& p, Cplx r, ParamExprPtr* remainder) {
+    PolyZ q;
+    const std::size_t n = p.coeffs.size();
+    if (n <= 1) {
+        if (remainder) *remainder = n == 1 ? p.coeffs[0] : param_const(Cplx(0.0, 0.0));
+        return q;
+    }
+    const ParamExprPtr rc = param_const(r);
+    q.coeffs.resize(n - 1);
+    ParamExprPtr carry = p.coeffs[n - 1];
+    q.coeffs[n - 2] = carry;
+    for (std::size_t i = n - 2; i >= 1; --i) {
+        carry = param_add(p.coeffs[i], param_mul(rc, carry));
+        q.coeffs[i - 1] = carry;
+    }
+    if (remainder) *remainder = param_add(p.coeffs[0], param_mul(rc, carry));
+    while (!q.coeffs.empty() && q.coeffs.back()->is_zero_literal()) q.coeffs.pop_back();
+    return q;
+}
+
 PolyZ poly_deriv(const PolyZ& a) {
     PolyZ out;
     if (a.coeffs.size() < 2) return out;   // degree <= 0: derivative is 0

@@ -277,10 +277,14 @@ FactoredForm factor_fraction(const std::vector<Cplx>& N_in, const std::vector<Cp
                 if (p.size() <= 1) continue;
                 std::vector<Cplx> q(p.size() - 1);
                 Cplx carry(0.0, 0.0);
+                double big = 0.0;
+                for (const Cplx& v : p) big = std::max(big, std::abs(v));
                 for (std::size_t i = p.size(); i-- > 1;) {
                     carry = p[i] + carry * c.point;
                     q[i - 1] = carry;
                 }
+                const Cplx rem = p[0] + carry * c.point;
+                if (big > 0.0) f.residual = std::max(f.residual, std::abs(rem) / big);
                 p = std::move(q);
             }
         }
