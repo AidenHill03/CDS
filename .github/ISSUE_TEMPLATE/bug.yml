@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in Project Phoenix does not work as it should.
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Help ▸ About Project Phoenix (Help ▸ Send Feedback… fills this in).
+      placeholder: "1.0.0-rc.2"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: And the architecture, e.g. "macOS 14.6 (arm64)" or "Windows 11 (AMD64)".
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details from the app
+      description: Help ▸ Send Feedback… fills in the engine, the GPU, the formula and the value of a.
+      render: text
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Load the family …
+        2. Click …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: What happened instead. A screenshot helps.
+    validations:
+      required: true

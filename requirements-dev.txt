@@ -1,3 +1,5 @@
 # Test-only dependencies (never bundled into the app).
 # sympy: independent oracle for cdx/test/test_special_polys.py.
 sympy
+# pyyaml: app/test_feedback.py reads the issue form's field ids.
+pyyaml

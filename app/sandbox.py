@@ -4211,9 +4211,12 @@ class SandboxWindow(QMainWindow):
             action = self.guides_menu.addAction(title.replace("&", "&&"))
             action.triggered.connect(lambda _c=False, k=key: self.show_guides(k))
             self.guide_actions[key] = action
+        self.feedback_action = self.help_menu.addAction("Send Feedback…")
+        self.feedback_action.triggered.connect(self.show_feedback)
+        self.feedback_dialog = None
         self.about_action = self.help_menu.addAction(f"About {PRODUCT_NAME}")
         self.about_action.triggered.connect(self._show_about_dialog)
-        # The Info window (Window ▸ Info, F1 / Cmd+?), by its other name.
+        # The Info window (Window ▸ Info, F1), by its other name.
         self.controls_help_action = self.help_menu.addAction("Controls && Shortcuts")
         self.controls_help_action.triggered.connect(self.info_window.open)
 
@@ -4237,6 +4240,19 @@ class SandboxWindow(QMainWindow):
         self._focused_pane.image_view.setFocus(Qt.FocusReason.OtherFocusReason)
 
     # ---- menu helpers ------------------------------------------------------------------
+    def show_feedback(self) -> None:
+        """Help ▸ Send Feedback…: the report as of now, in an editable box;
+        the dialog's buttons only open the browser or the mail client."""
+        from app.feedback import window_report
+        from app.feedback_dialog import FeedbackDialog
+        if self.feedback_dialog is not None:
+            self.feedback_dialog.close()
+            self.feedback_dialog.deleteLater()
+        self.feedback_dialog = FeedbackDialog(window_report(self), self)
+        self.feedback_dialog.show()
+        self.feedback_dialog.raise_()
+        self.feedback_dialog.activateWindow()
+
     def show_welcome(self) -> None:
         """Help ▸ Welcome (and on startup, unless "Don't show again")."""
         if self.welcome_dialog is None:
