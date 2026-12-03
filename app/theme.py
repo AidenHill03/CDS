@@ -124,11 +124,12 @@ def app_icon() -> QIcon:
     shipped size. macOS gets the rounded Apple-template artwork, Windows
     and Linux the square full-bleed one. A packaged macOS app's Dock icon
     comes from the bundle's .icns (complexdynamics.spec), not from this."""
-    folder = ICONS_DIR / "default" / ("mac" if sys.platform == "darwin" else "windows")
-    icon = QIcon()
-    for path in sorted(folder.glob("icon-*.png")):
-        icon.addFile(str(path))
-    return icon
+    # The .icns / .ico themselves (every size, read by Qt's icns/ico image
+    # plugins): they are what the packaged bundle uses, and what git holds
+    # (the loose PNGs are not in the repository -- *.png is ignored).
+    if sys.platform == "darwin":
+        return QIcon(str(ICONS_DIR / "default" / "mac" / "icon.icns"))
+    return QIcon(str(ICONS_DIR / "default" / "windows" / "icon.ico"))
 
 
 FONTS_DIR = resources_root() / "fonts"
@@ -142,9 +143,12 @@ FONT_FILES = (
 # ---- geometry (4 px grid) -----------------------------------------------------------
 GRID = 4
 GUTTER = 14                 # around the planes
-RADIUS_CONTROL = 8
-RADIUS_FRAME = 10
-RADIUS_CHIP = 999           # "fully round"; QSS gets CHIP_HEIGHT / 2 (Qt mis-draws larger radii)
+# Sharp corners everywhere (1.0 design): popovers, buttons, chips, overlays
+# and dialogs all have radius 0. The tokens stay so a later design can
+# round them again in one place.
+RADIUS_CONTROL = 0
+RADIUS_FRAME = 0
+RADIUS_CHIP = 0
 CONTROL_HEIGHT = 36         # every interactive control
 SIDEBAR_CONTROL_HEIGHT = 44
 CHIP_HEIGHT = 36
@@ -153,6 +157,10 @@ SEGMENT_HEIGHT = 36
 
 def pill_radius(height: int = CHIP_HEIGHT) -> int:
     return min(RADIUS_CHIP, height // 2)
+
+
+# Corner radius for code that paints (overlay chips, labels): 0, like the QSS.
+PAINT_RADIUS = 0.0
 
 
 # ---- color helpers ----------------------------------------------------------------
@@ -284,7 +292,7 @@ QMainWindow::separator {{ background: {c('border')}; width: 1px; height: 1px; }}
 QMenuBar {{ background: {c('surface')}; color: {c('text')}; }}
 QMenuBar::item:selected {{ background: {c('control_on')}; }}
 QMenu {{ background: {c('raised')}; color: {c('text')}; border: 1px solid {c('border_strong')}; padding: 4px; }}
-QMenu::item {{ padding: 6px 20px 6px 12px; border-radius: 6px; }}
+QMenu::item {{ padding: 6px 20px 6px 12px; border-radius: 0; }}
 QMenu::item:selected {{ background: {c('control_on')}; }}
 QMenu::item:disabled {{ color: {disabled}; }}
 QMenu::separator {{ height: 1px; background: {c('border')}; margin: 4px 6px; }}
@@ -403,7 +411,7 @@ QFrame[role="segmented"] {{
 }}
 QToolButton[role="segment"] {{
     background: transparent; color: {c('muted')}; border: 1px solid transparent;
-    border-radius: 6px; padding: 0 10px; min-height: {SEGMENT_HEIGHT - 2}px;
+    border-radius: 0; padding: 0 10px; min-height: {SEGMENT_HEIGHT - 2}px;
     font-size: {FONT_SIZE_SMALL + 1}px;
 }}
 QToolButton[role="segment"]:hover {{ color: {c('text')}; }}
@@ -461,10 +469,26 @@ QCheckBox:focus, QRadioButton:focus {{ color: {c('teal')}; }}
 
 /* ---- progress ---- */
 QProgressBar {{
-    background: {c('control_on')}; border: none; border-radius: 3px;
+    background: {c('control_on')}; border: none; border-radius: 0;
     max-height: 6px; min-height: 6px; text-align: center;
 }}
-QProgressBar::chunk {{ background: {c('teal')}; border-radius: 3px; }}
+QProgressBar::chunk {{ background: {c('teal')}; border-radius: 0; }}
+QProgressBar#RenderBar {{
+    background: transparent; border: none; border-radius: 0;
+    max-height: 3px; min-height: 3px;
+}}
+QProgressBar#RenderBar::chunk {{ background: {c('teal')}; border-radius: 0; }}
+
+/* ---- the dynamical plane's orbit readout bar (app/orbit_overlay.py) ---- */
+QFrame[role="orbitOverlay"] {{
+    background: {c('overlay')}; border: 1px solid {c('border_strong')}; border-radius: 0;
+}}
+QFrame[role="orbitOverlay"] QLabel[role="readout"] {{ color: {c('text')}; font-size: {FONT_SIZE_SMALL}px; }}
+QFrame[role="orbitOverlay"] QPushButton {{ padding: 0 9px; min-height: 26px; font-size: {FONT_SIZE_SMALL}px; }}
+QFrame[role="orbitOverlay"] QLineEdit, QFrame[role="orbitOverlay"] QAbstractSpinBox {{
+    min-height: 26px; max-height: 26px; padding: 0 6px; background: {c('bg')};
+    font-size: {FONT_SIZE_SMALL}px;
+}}
 
 /* ---- artboard D: orbit strip, Layers popover, dock summary, toasts ---- */
 QFrame[role="orbitStrip"] {{
@@ -541,7 +565,7 @@ QPushButton[role="foundRow"]:hover {{ background: {c('row')}; }}
 /* ---- scroll bars ---- */
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}
-QScrollBar::handle {{ background: {c('border_strong')}; border-radius: 4px; min-height: 24px; min-width: 24px; }}
+QScrollBar::handle {{ background: {c('border_strong')}; border-radius: 0; min-height: 24px; min-width: 24px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QScrollArea {{ background: transparent; border: none; }}

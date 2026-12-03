@@ -28,7 +28,7 @@ from pathlib import Path
 
 repo_root = Path(SPECPATH)
 sys.path.insert(0, str(repo_root))
-from app.version import AUTHOR, PRODUCT_NAME, VERSION   # noqa: E402
+from app.version import AUTHOR, PRODUCT_NAME, bundle_version   # noqa: E402
 import PySide6   # noqa: E402
 
 cdx_build_dir = repo_root / "cdx" / "build"
@@ -97,9 +97,11 @@ a = Analysis(
     # Bundled OFL fonts (TTFs, the STIX Two Math OTF, licence texts), loaded at startup by
     # app.theme.load_fonts from <bundle>/app/resources/fonts.
     # The default app icon (app.theme.app_icon sets it as the window icon at
-    # startup); the approved alternates under icons/approved are not shipped.
+    # startup; the approved alternates under icons/approved are not shipped),
+    # and Help ▸ Guides' offline pages and screenshots (app.guides).
     datas=[(str(repo_root / "app" / "resources" / "fonts"), "app/resources/fonts"),
-           (str(repo_root / "app" / "resources" / "icons" / "default"), "app/resources/icons/default")],
+           (str(repo_root / "app" / "resources" / "icons" / "default"), "app/resources/icons/default"),
+           (str(repo_root / "docs" / "guides"), "docs/guides")],
     # The panel import in phoenix.py is inside a function; listed explicitly so
     # the module package and its kernel are collected however the analysis
     # treats that import.
@@ -250,8 +252,10 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": PRODUCT_NAME,
             "CFBundleDisplayName": PRODUCT_NAME,
-            "CFBundleShortVersionString": VERSION,
-            "CFBundleVersion": VERSION,
+            # Dot-separated integers only ("1.0.0"); the full VERSION
+            # ("1.0.0-rc.1") is in the window title and About.
+            "CFBundleShortVersionString": bundle_version(),
+            "CFBundleVersion": bundle_version(),
             "NSHumanReadableCopyright": f"© 2026 {AUTHOR}",
             "NSHighResolutionCapable": True,
             # UNSIGNED build (no Apple Developer ID here) -- Gatekeeper

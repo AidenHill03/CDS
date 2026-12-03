@@ -134,6 +134,12 @@ class ComplexField(QWidget):
         self._show_error("")
         self._line_edit.setText(format_complex_literal(z))
 
+    def commit(self) -> bool:
+        """Take whatever is typed now (a dialog's OK may come before the
+        field loses focus). False when it does not parse (the error shows)."""
+        self._on_editing_finished()
+        return not self.error_label.text()
+
     def _on_editing_finished(self) -> None:
         try:
             value = parse_complex_literal(self._line_edit.text())

@@ -55,8 +55,9 @@ def main() -> None:
           "every application shortcut resolves to at least one key sequence on this platform")
 
     print("\nkey sequences:")
-    check(controls.key_sequences("app.export_image") == [QKeySequence("Ctrl+E")],
-          "an explicit sequence is used as-is")
+    check(controls.key_sequences("app.edit_equation") == [QKeySequence("Ctrl+E")]
+          and controls.key_sequences("app.export_image") == [QKeySequence("Shift+Ctrl+E")],
+          "an explicit sequence is used as-is (Edit equation ⌘E, Export Image ⇧⌘E)")
     check(controls._key_binding_sequences(KeyBinding(fallback=("Ctrl+,",))) == [QKeySequence("Ctrl+,")],
           "a binding with nothing else uses its fallback (Settings on Windows)")
     check(not controls._is_usable(QKeySequence(Qt.Key.Key_Save)),
@@ -89,8 +90,9 @@ def main() -> None:
     check(key_sequence_label(QKeySequence("Meta+Alt+Left"), mac) == "⌃⌥←",
           "Meta is the Control key (⌃), arrows are symbols")
     check(key_sequence_label(QKeySequence("Ctrl++"), mac) == "⌘+", "a '+' key survives: ⌘+")
-    check(binding_label(controls.entry("app.go_to_tab").binding, mac) == "⌘1 … ⌘9",
-          "a range is written first … last")
+    check(binding_label(controls.entry("app.parameter_mode").binding, mac) == "⌘1 … ⌘8"
+          and binding_label(controls.entry("app.dynamical_mode").binding, mac) == "⇧⌘1 … ⇧⌘5",
+          "a range is written first … last (the mode shortcuts)")
 
     print("\nlabels, Windows (platform injected as 'win32'):")
     win = "win32"
@@ -104,8 +106,10 @@ def main() -> None:
     check(key_sequence_label(QKeySequence("Ctrl+E"), win) == "Ctrl+E", "Ctrl+E")
     check(key_sequence_label(QKeySequence("Shift+Ctrl+Z"), win) == "Ctrl+Shift+Z",
           "Ctrl+Shift+Z (Ctrl first)")
-    check(binding_label(controls.entry("app.go_to_tab").binding, win) == "Ctrl+1 … Ctrl+9",
-          "Ctrl+1 … Ctrl+9")
+    check(binding_label(controls.entry("app.parameter_mode").binding, win) == "Ctrl+1 … Ctrl+8"
+          and binding_label(controls.entry("app.dynamical_mode").binding, win)
+          == "Ctrl+Shift+1 … Ctrl+Shift+5",
+          "Ctrl+1 … Ctrl+8, Ctrl+Shift+1 … Ctrl+Shift+5")
 
     print("\nlabels, running platform:")
     seq = QKeySequence("Shift+Ctrl+Z")

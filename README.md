@@ -3,7 +3,7 @@
 A rational-map dynamics sandbox, on the Riemann sphere throughout. Explore
 Julia sets, parameter planes, basins of attraction, and Green's-function
 potentials for a built-in family (Mandelbrot, multibrot, McMullen, Newton)
-or a custom rational map you build term-by-term.
+or any rational map you type, such as `cz^3 + 1` or `(z^2 - a)/(z^2 + 1)`.
 
 Built to eventually support the simultaneous-approximation construction
 (Fisher–Hill–Lazebnik–Thompson) this sandbox exists for in the first
@@ -27,50 +27,59 @@ launch-tested on its own platform in CI, not cross-compiled:
 Not sure which Mac you have? Apple menu ▸ About This Mac: "Chip: Apple M…"
 is Apple Silicon, "Processor: … Intel …" is Intel.
 
-### macOS: unsigned build, right-click → Open
+### First launch
 
-These builds are **not signed** with an Apple Developer ID. On first
-launch, Gatekeeper will refuse to open `Project Phoenix.app` with a
-message like *"Apple could not verify..."* or *"is damaged and can't be
-opened."* This is expected for an unsigned app, not a broken download.
+The builds are not signed with an Apple Developer ID or a Windows
+code-signing certificate (the macOS app is ad-hoc signed), so the first
+launch needs one extra step. It is expected, not a broken download.
 
-To open it anyway:
+**macOS.** Unzip, move `Project Phoenix.app` to Applications, and
+double-click it. macOS refuses the first time (*"Apple could not
+verify…"*): click **Done**, open **System Settings ▸ Privacy & Security**,
+scroll to the message about Project Phoenix, click **Open Anyway** and
+confirm. From then on it opens normally.
 
-1. Unzip `ProjectPhoenix-macOS.zip`.
-2. **Right-click** `Project Phoenix.app` → **Open**.
-3. Click **Open** again in the dialog that appears.
+If macOS says the app *"is damaged and can't be opened"*, remove the
+quarantine flag the download added, then open it again:
 
-You only need to do this once — after the first right-click → Open, the
-app launches normally (double-click) from then on.
+```bash
+xattr -dr com.apple.quarantine "/Applications/Project Phoenix.app"
+```
 
-### Windows / Linux
+**Windows.** Unzip and run `Project Phoenix.exe`. If SmartScreen shows
+*"Windows protected your PC"*, click **More info**, then **Run anyway**.
 
-Unzip the archive and run `Project Phoenix.exe` (Windows) or
-`Project Phoenix` (Linux) directly — both are onedir builds, so keep the
-whole extracted folder together (the executable needs the files sitting
-next to it).
+**Windows and Linux** builds are onedir: keep the whole extracted folder
+together (the executable needs the files next to it). On Linux, run
+`Project Phoenix` from that folder.
 
 ## The window
 
-The two planes sit side by side: the parameter plane (amber) on the left and
-the dynamical plane (teal) on the right, each with its mode buttons above it
-and overlay chips below it. The top bar holds the current map, Coupled |
-Single, the render status, Reset view and Export. The sidebar on the right
-has Info, Library and Facts; the Equations & Settings dock along the bottom
-has Equation, Rendering, Coloring and Orbit. Both docks collapse to their
-tabs and can be reopened from the View menu (View ▸ Reset Layout puts
-everything back).
+The two planes fill the window: the parameter plane on the left, the
+dynamical plane on the right. The header bar above them shows the map,
+its formula f(z) (click it to edit) and the value of `a`; a thin bar
+under them shows rendering progress (hover for the status). Everything
+else is in the menus: View for each plane's mode and the overlay layers,
+Points for the finders and the orbit, Render for rendering, colouring and
+the engine, and Window for Facts, Library and Info, each its own window.
+⌘K / Ctrl+K opens a command box that runs any menu command, loads a
+Library family or applies a formula, by fuzzy name.
+
+Help ▸ Welcome and Help ▸ Guides explain each feature; the guides'
+text is in [`docs/guides/`](docs/guides/).
 
 ## Controls
 
 Drag to pan, Shift-drag to zoom into a box, scroll or pinch to zoom at the
 cursor, and click to seed an orbit (dynamical plane) or set `a` (parameter
 plane). Esc cancels a drag. With a plot focused, arrow keys pan (or nudge
-`a` on the parameter plane), `+`/`-` zoom, and Space steps the orbit.
+`a` on the parameter plane), `+`/`-` zoom, and Space steps the orbit;
+click the orbit bar at the bottom of the dynamical plane to step, run or
+re-seed it.
 
-The **Info** tab (Help ▸ Controls & Shortcuts, F1) lists every control and
-keyboard shortcut, labelled for your platform. It is generated from
-`app/controls.py`, so it always matches what the app does.
+**Window ▸ Info** (F1) lists every control and keyboard shortcut, labelled
+for your platform. It is generated from `app/controls.py`, so it always
+matches what the app does.
 
 ## Building from source
 
@@ -100,7 +109,7 @@ PYTHONPATH=cdx/build pyinstaller complexdynamics.spec
 ## Development
 
 `tools/snapshot_ui.py` renders the window offscreen at 1389×868 and
-1100×720 and saves PNGs of every workspace, sidebar tab and dock tab (to
+1100×720 and saves PNGs of the window and its pop-out windows (to
 `phoenix-ui-redesign/snapshots/` by default) for visual review:
 
 ```bash

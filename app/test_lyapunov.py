@@ -207,20 +207,16 @@ def main() -> None:
     window = sb.SandboxWindow()
     window.show()
     window._apply_param_change(complex(0.2, 0))
-    left, right = window.plane_frame, window.plane_frame2
-    check(left.mode_control.labels() == ["Escape", "Green's", "Cycles", "Period"]
-          and right.mode_control.labels() == ["Escape", "Basins", "Green's"],
-          "the visible segments: the older modes")
-    check(left.mode_control.overflow_items()[:2] == ["parameter_targets", "parameter_lyapunov"]
-          and right.mode_control.overflow_items() == ["targets", "lyapunov"]
-          and [b.text() for b in left.mode_control.more_buttons()] == ["More ▾"],
-          "Targets and Lyapunov sit behind 'More ▾' in each plane")
-    left.mode_control.trigger("parameter_lyapunov")
-    more = left.mode_control.more_buttons()[0]
-    check(window.pane.render_mode == "parameter_lyapunov" and more.text() == "Lyapunov ▾"
-          and more.isChecked() and left.mode_control.current() == "parameter_lyapunov",
-          "choosing Lyapunov from More: the pane switches, the button reads 'Lyapunov ▾'")
-    right.mode_control.trigger("lyapunov")
+    actions = window.mode_actions
+    check(actions["parameter_lyapunov"] in window.parameter_mode_menu.actions()
+          and actions["lyapunov"] in window.dynamical_mode_menu.actions(),
+          "Lyapunov is in View ▸ Parameter plane and View ▸ Dynamical plane")
+    actions["parameter_lyapunov"].trigger()
+    check(window.pane.render_mode == "parameter_lyapunov" and actions["parameter_lyapunov"].isChecked()
+          and window.image_view.corner_label() == "parameter · Lyapunov",
+          "choosing it: the pane switches, the menu checks it, the corner label says "
+          "'parameter · Lyapunov'")
+    actions["lyapunov"].trigger()
 
     def settled() -> bool:
         # The full-resolution buffer has arrived (the preview is a quarter of it).
@@ -247,18 +243,21 @@ def main() -> None:
     window._on_settings_applied(dataclasses.replace(window.session.settings, lyapunov_n=400))
     QTest.qWait(400)
     check(window.render_start_count > starts, "changing N does render")
-    left.mode_control.trigger("parameter")
-    check(more.text() == "More ▾" and not more.isChecked() and window.pane.render_mode == "parameter",
-          "back to Escape: the button reads 'More ▾' again")
+    actions["parameter"].trigger()
+    check(not actions["parameter_lyapunov"].isChecked() and window.pane.render_mode == "parameter"
+          and window.image_view.corner_label() == "parameter · Escape",
+          "back to Escape: the menu and the corner label follow")
     wait_for(app, settled)
 
     print("\nL(a) and the bifurcation measure in the window (Part 3):")
-    check(left.mode_control.overflow_items()[2:] == ["parameter_lyapunov_exponent", "parameter_bifurcation"],
-          "L(a) and Bifurcation are in the parameter plane's More ▾")
-    left.mode_control.trigger("parameter_lyapunov_exponent")
-    check(left.strategy_text() == "L(a) · exact", f"the header says L(a) is exact: {left.strategy_text()!r}")
+    check([a.text() for a in window.parameter_mode_menu.actions()][-2:]
+          == ["L(a)", "Bifurcation measure"],
+          "L(a) and the bifurcation measure end View ▸ Parameter plane")
+    actions["parameter_lyapunov_exponent"].trigger()
+    check(window.image_view.corner_label() == "parameter · L(a) · exact",
+          f"the corner label says L(a) is exact: {window.image_view.corner_label()!r}")
     check(wait_for(app, settled), "L(a) renders")
-    left.mode_control.trigger("parameter_bifurcation")
+    actions["parameter_bifurcation"].trigger()
     check(wait_for(app, settled), "the bifurcation measure renders")
     chips = dict((k, v) for k, v in window.image_view.readout_chips() if k)
     mass = window.image_view.bifurcation_mass()

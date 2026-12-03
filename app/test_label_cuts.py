@@ -121,34 +121,39 @@ def main() -> None:
     app.processEvents()
 
     param_pane = next(p for p in window.panes if p.render_mode == "parameter")
-    frame = window._plane_frames[param_pane]
     view = param_pane.image_view
 
-    print("\nheader:")
-    check(frame.strategy_text() == "", "the default strategy shows nothing in the header")
+    def strategy_text() -> str:
+        """The corner label's strategy part: "Escape · per-critical #1" for a
+        non-default strategy, "" when the label is just the plane and mode."""
+        rest = view.corner_label().split(" · ", 1)[1]
+        return "" if rest == sandbox_module.MODE_LABELS[param_pane.render_mode][0] else rest
+
+    print("\nheader (the plane's corner label):")
+    check(strategy_text() == "", "the default strategy shows nothing in the header")
     window.equation_panel.apply_expression("z^3 + a*z + 1")
     app.processEvents()
     pc = dataclasses.replace(window.session.settings, parameter_strategy="per_critical",
                              parameter_critical_index=1)
     window._on_settings_applied(pc)
     app.processEvents()
-    check(frame.strategy_text() == "Escape · per-critical #1",
-          f"Per-critical #1 shows in the parameter header: {frame.strategy_text()!r}")
-    check("labelling convention" in frame.strategy_label.toolTip(),
+    check(strategy_text() == "Escape · per-critical #1",
+          f"Per-critical #1 shows in the parameter header: {strategy_text()!r}")
+    check("labelling convention" in view.toolTip(),
           "...with a tooltip explaining the cuts")
     window._on_settings_applied(dataclasses.replace(pc, parameter_strategy="fastest"))
     app.processEvents()
-    check(frame.strategy_text() == "Escape · fastest", f"Fastest shows too: {frame.strategy_text()!r}")
+    check(strategy_text() == "Escape · fastest", f"Fastest shows too: {strategy_text()!r}")
     check(not view.label_cut_segments(), "...and no cuts are drawn for it")
     window._on_settings_applied(pc)
     app.processEvents()
     window._on_mode_changed(param_pane, "parameter_greens")
     app.processEvents()
-    check(frame.strategy_text() == "", "a mode the strategy doesn't affect (Green's) shows nothing")
+    check(strategy_text() == "", "a mode the strategy doesn't affect (Green's) shows nothing")
     check(not view.label_cut_segments(), "...and draws no cuts")
     window._on_mode_changed(param_pane, "parameter")
     app.processEvents()
-    check(frame.strategy_text() == "Escape · per-critical #1", "back on Escape it shows again")
+    check(strategy_text() == "Escape · per-critical #1", "back on Escape it shows again")
 
     print("\noverlay:")
     param_pane.viewport = cdx.Viewport(0j, 1.5, param_pane.viewport.resolution)
@@ -184,7 +189,7 @@ def main() -> None:
     check((s.parameter_strategy, s.parameter_critical_index) == ("slowest", 0),
           f"loading a preset resets the strategy to the default ({s.parameter_strategy}, "
           f"{s.parameter_critical_index})")
-    check(frame.strategy_text() == "", "...and the header clears")
+    check(strategy_text() == "", "...and the header clears")
     check(window.rendering_panel._widgets["parameter_strategy"].currentText() == "slowest",
           "...and the Rendering tab shows it")
 
@@ -201,7 +206,7 @@ def main() -> None:
     s = window.session.settings
     check((s.parameter_strategy, s.parameter_critical_index) == ("per_critical", 1),
           "a family saved with Per-critical #1 restores it on load")
-    check(frame.strategy_text() == "Escape · per-critical #1", "...and the header says so")
+    check(strategy_text() == "Escape · per-critical #1", "...and the header says so")
 
     window.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else 'SOME CHECKS FAILED'} "

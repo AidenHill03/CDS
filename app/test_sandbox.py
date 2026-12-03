@@ -32,7 +32,8 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import (QAction, QImage, QKeyEvent, QKeySequence, QNativeGestureEvent, QPainter,
                            QPointingDevice, QWheelEvent)
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QSpinBox
+from PySide6.QtWidgets import (QApplication, QDockWidget, QLabel, QLineEdit, QPlainTextEdit,
+                               QSpinBox, QStatusBar)
 
 import cdx
 import app.sandbox as sandbox_module
@@ -1324,21 +1325,23 @@ def main() -> None:
 
     # ---- View menu: mirrors the toolbar's own controls, bidirectionally (Stage 3) ---
     print("\nView menu:")
-    check(menu_titles == ["File", "Edit", "View", "Help"],
-          "the menu bar is File, Edit, View, Help, in that order")
+    check(menu_titles == ["File", "Edit", "Map", "View", "Points", "Render", "Window", "Help"],
+          "the menu bar is File, Edit, Map, View, Points, Render, Window, Help, in that order")
     view_action_texts = [a.text() for a in window.view_menu.actions() if a.text()]
-    check(view_action_texts == ["Reset View", "Zoom In", "Zoom Out", "Coupled View",
-                                "Critical Points", "Trace Orbits", "Seeded Orbit",
-                                "Fixed Points", "Attracting Cycles", "Trace Cycle Paths",
-                                "Pre-images", "Parameter Marker", "Crosshair", "Centres",
-                                "Bifurcation points", "Misiurewicz points", "Component boundary",
-                                "Connect Orbit Points", "Legend", "Sidebar", "Equations && Settings",
-                                "Reset Layout", "Go to Tab"],
-          "the View menu has the toolbar's own view controls PLUS every registry layer's own "
-          "action (and gated trace sub-action), in registry order, PLUS Legend last (blank "
-          "entries are separators, filtered out above) -- Fixed Points/Attracting Cycles/"
-          "Trace Cycle Paths/Legend are all menu-only (Stage 2/3), with no toolbar counterpart "
-          "to mirror")
+    check(view_action_texts == ["Parameter plane", "Dynamical plane", "Layers", "Couple view",
+                                "Single view", "Reset View", "Zoom In", "Zoom Out",
+                                "Plane labels", "Reset Layout"],
+          "the View menu: the two planes' modes, Layers, Couple / Single view, the view "
+          "actions, Facts, Plane labels, Reset Layout")
+    layer_texts = [a.text() for a in window.layers_menu.actions() if a.text()]
+    check(layer_texts == ["Critical Points", "Trace Orbits", "Seeded Orbit",
+                          "Fixed Points", "Attracting Cycles", "Trace Cycle Paths",
+                          "Pre-images", "Parameter Marker", "Crosshair", "Centres",
+                          "Bifurcation points", "Misiurewicz points", "Component boundary",
+                          "Connect Orbit Points", "Legend"],
+          "View ▸ Layers has every registry layer's own action (and gated trace sub-action), "
+          "in registry order, then Connect Orbit Points and Legend (blank entries are "
+          "separators, filtered out above)")
 
     check(window.reset_view_action.isCheckable() is False,
           "Reset View is a plain triggerable action, not a checkable toggle")
@@ -1692,38 +1695,56 @@ def main() -> None:
 
     # ---- Settings dialog (Stage 5): menu-opened, not a tab -------------------------
     print("\nsettings dialog:")
-    check([window.sidebar.tab_text(i) for i in range(window.sidebar.count())]
-          == ["Facts", "Library", "Info"],
-          "the sidebar has Facts, Library and Info tabs, in that order (artboard D)")
-    check([window.settings_dock.tab_text(i) for i in range(window.settings_dock.count())]
-          == ["Equation", "Rendering", "Coloring"],
-          "the Equations & Settings dock has Equation, Rendering and Coloring tabs; Orbit "
-          "moved to the strip under the dynamical plane")
-    check(window.settings_dock.widget(0) is window.equation_tab
-          and window.equation_panel.parent() is window.equation_tab,
-          "the Equation tab holds the actual EquationPanel instance")
-    check(window.sidebar.widget(0) is window.facts_panel,
-          "the Facts tab holds the actual FactsPanel instance")
-    check(window.sidebar.widget(1) is window.library_panel,
-          "the Library tab holds the actual LibraryPanel instance")
+    check(not window.findChildren(QDockWidget),
+          "the 1.0 window has no docks: no sidebar, no Equations & Settings dock")
+    check(window.facts_window.panel is window.facts_panel
+          and window.library_window.panel is window.library_panel
+          and window.info_window.panel is window.info_panel
+          and window.rendering_window.panel is window.rendering_panel
+          and window.coloring_window.panel is window.coloring_panel
+          and window.orbit_window.panel is window.orbit_panel
+          and window.equation_popover.panel is window.equation_panel,
+          "Facts, Library, Info, Rendering, Coloring and Orbit each live in their own pop-out "
+          "window; the EquationPanel in the equation popover")
+    check(window.facts_window.isAncestorOf(window.facts_panel),
+          "the Facts window holds the actual FactsPanel instance")
     check(window.workspaces.widget(0) is window.explore_workspace
-          and window.centralWidget() is window.workspaces,
-          "the central widget is the workspace stack, Explore first")
+          and window.centralWidget().layout().itemAt(0).widget() is window.workspaces
+          and window.centralWidget().layout().itemAt(1).widget() is window.render_bar,
+          "the central widget is the workspace stack, Explore first, over the render bar")
+    window._refresh_render_status()
+    text, busy = window.render_status()
+    check(window.render_bar.height() <= 4 and window.render_bar.toolTip() == text
+          and not hasattr(window.top_bar, "status_label"),
+          f"render progress is a ~3 px bar at the bottom; the engine status is its tooltip ({text!r})")
+    window.render_bar.set_render_status("Rendering both planes · full", True, 0.4)
+    check(window.render_bar.maximum() == 1000 and window.render_bar.value() == 400,
+          "...determinate when GPU tiles report a fraction")
+    window.render_bar.set_render_status("Rendering dynamical plane · preview", True)
+    check(window.render_bar.maximum() == 0, "...indeterminate otherwise")
+    window._refresh_render_status()
 
     check(window.settings_action.isCheckable() is False,
           "'Settings...' is a plain triggerable action, opening a dialog, not a toggle")
     check(window.settings_action.menuRole() == QAction.MenuRole.PreferencesRole,
           "its MenuRole is PreferencesRole, so macOS relocates it into the app menu (Cmd+,)")
     check(not hasattr(window, "settings_dialog"), "there is no Settings dialog any more")
-    window.settings_dock.set_current_widget(window.equation_tab)
-    window.settings_dock.hide()
+    window.rendering_window.hide()
     window.settings_action.trigger()
-    check(not window.settings_dock.isHidden()
-          and window.settings_dock.current_widget() is window.rendering_tab,
-          "'Settings...' (Cmd+, / Ctrl+,) opens the dock on the Rendering tab")
+    check(window.rendering_window.isVisible() and window.rendering_window.isWindow()
+          and not window.rendering_window.isModal(),
+          "'Settings...' (Cmd+, / Ctrl+,) opens Rendering settings as a non-modal window")
+    window.rendering_window.hide()
+    window.coloring_action.trigger()
+    check(window.coloring_window.isVisible() and not window.coloring_window.isModal(),
+          "Render ▸ Coloring… opens the Coloring window, non-modal")
+    window.coloring_window.hide()
+    window.rendering_settings_action.trigger()
+    check(window.rendering_window.isVisible(), "Render ▸ Rendering settings… opens it too")
+    window.rendering_window.hide()
     check(window.rendering_tab is window.rendering_panel and window.coloring_tab is window.coloring_panel
           and window.settings_panel is window.rendering_panel,
-          "the Rendering and Coloring tabs are live SettingsPanels")
+          "Rendering and Coloring are live SettingsPanels")
 
     window.pane.viewport = cdx.Viewport(complex(0, 0), 1.5, 60)
     window._start_render(window.pane)
@@ -1777,8 +1798,8 @@ def main() -> None:
     window.mode_combo.setCurrentText("greens")
     ok = wait_for(lambda: window.image_view._pixmap is not None, timeout_ms=10000)
     check(ok, "switching to greens mode renders and displays successfully end-to-end")
-    check("overflow" not in window.statusBar().currentMessage(),
-          "no overflow warning in the status bar -- per-pixel normalization at each pixel's "
+    check("overflow" not in window.toast.text(),
+          "no overflow warning -- per-pixel normalization at each pixel's "
           "own escape iteration has no overflow case left to warn about")
 
     window.image_view._pixmap = None
@@ -1811,7 +1832,7 @@ def main() -> None:
     ok = wait_for(lambda: window.image_view._pixmap is not None, timeout_ms=10000)
     check(ok, "a render completes fine at a max_iter that used to force the overflow path")
     window._update_status_bar()
-    check("overflow" not in window.statusBar().currentMessage(),
+    check("overflow" not in window.toast.text(),
           "still no overflow warning at max_iter=2000 -- per-pixel normalization never "
           "comes near double's range regardless of max_iter")
 
@@ -1842,12 +1863,10 @@ def main() -> None:
     # ---- widget became a container around image_view, not image_view itself, when ----
     # ---- the orbit-tracking strip was added below it) ---------------------------------
     print("\ncentre-view keeps the planes in view:")
-    window.sidebar.reveal(window.facts_panel)
+    window.facts_window.open()
     window._on_center_view(complex(0.1, 0.1))
-    check(window.workspaces.currentWidget() is window.explore_workspace
-          and window.sidebar.current_widget() is window.facts_panel,
-          "_on_center_view shows the Explore workspace and leaves the sidebar on Facts "
-          "(the planes are always visible now, so nothing switches tabs)")
+    check(window.workspaces.currentWidget() is window.explore_workspace,
+          "_on_center_view shows the Explore workspace")
 
     # ---- metadata header: reflects mode/map changes live ------------------------------
     print("\nmetadata header:")
@@ -1871,24 +1890,18 @@ def main() -> None:
           "panes' renders, not just the focused one")
 
     # ---- cursor readout reaches the actual status bar ------------------------------
-    print("\ncursor readout (live status bar):")
+    print("\ncursor readout (header bar):")
     window.image_view.mouseMoveEvent(_FakeMouseEvent(QPoint(200, 200)))
     check("z = " in window.cursor_label.text() and window.cursor_label.isVisible(),
-          "moving the mouse over the image updates the REAL status bar's cursor readout, not "
+          "moving the mouse over the image updates the header bar's REAL cursor readout, not "
           "just the signal/label in isolation")
-    check(window.cursor_label.parent() is window.statusBar()
-          and window.cursor_label.x() < window.controls_hint_button.x()
-          and window.controls_hint_button.geometry().right() >= window.statusBar().width() - 24,
-          "the status bar holds the cursor readout on the left, the controls hint on the right")
-    check(window.controls_hint_button.text() in ("⌘? controls", "Ctrl+? controls")
-          and window.controls_hint_button.parent() is window.statusBar(),
-          "...and the controls hint reads ⌘? controls (Ctrl+? controls off macOS)")
+    # findChild, not statusBar(): QMainWindow.statusBar() creates one.
+    check(window.cursor_label.parent() is window.top_bar and window.findChild(QStatusBar) is None,
+          "the cursor readout lives in the header bar; there is no status bar")
 
     window.image_view.leaveEvent(None)
     check("z = " not in window.cursor_label.text(),
-          "the mouse leaving the image clears the cursor readout from the live status bar too")
-    check(window.controls_hint_button.text().endswith("controls"),
-          "...while the controls hint is untouched by that")
+          "the mouse leaving the image clears the cursor readout too")
 
     # ---- Reset View --------------------------------------------------------------------
     print("\nReset View:")
@@ -2590,9 +2603,8 @@ def main() -> None:
           "even though the PARAMETER pane (pane2) is the one currently focused")
     check(window.image_view2.orbit_tracker.state is None,
           "...and does NOT seed anything on the parameter-plane pane")
-    check(window.workspaces.currentWidget() is window.explore_workspace
-          and window.sidebar.current_widget() is window.facts_panel,
-          "seeding an orbit from Facts shows Explore and does not switch the sidebar away")
+    check(window.workspaces.currentWidget() is window.explore_workspace,
+          "seeding an orbit from Facts shows Explore")
 
     # Critical-point rows do the same thing.
     window.image_view.clear_orbit()
@@ -2697,24 +2709,28 @@ def main() -> None:
         def shutdown(self) -> None:
             type(self).shut_down += 1
 
-    n_tabs = window.sidebar.count()
+    n_windows = len(window.popouts)
     extra = _PanelWithShutdown("extra")
     index = window.add_panel(extra, "Extra")
-    check(window.sidebar.count() == n_tabs + 1 and index == n_tabs,
-          "add_panel's default placement adds exactly one sidebar tab, after the built-in ones")
-    check(window.sidebar.widget(index) is extra and window.sidebar.tab_text(index) == "Extra",
-          "the tab holds the given widget under the given title")
+    check(len(window.popouts) == n_windows + 1 and index == n_windows,
+          "add_panel's default placement adds exactly one pop-out window")
+    extra_window = window.popouts["module_extra"]
+    check(extra_window.panel is extra and extra_window.windowTitle() == "Extra"
+          and extra_window.menu_action in window.view_menu.actions()
+          and extra_window.menu_action.text() == "Extra",
+          "the window holds the given widget under the given title, opened from View ▸ Extra")
+    extra_window.menu_action.trigger()
+    check(extra_window.isVisible(), "View ▸ Extra opens it")
+    extra_window.hide()
     plain = QLabel("no shutdown method")
     window.add_panel(plain, "Plain")
-    check(window.sidebar.count() == n_tabs + 2, "a panel without shutdown() is accepted too")
+    check(len(window.popouts) == n_windows + 2, "a panel without shutdown() is accepted too")
     check(window.top_bar.workspace_switch.isHidden(),
           "with no workspace registered, the Explore | ... switch stays hidden")
-    n_dock = window.settings_dock.count()
     docked = QLabel("docked")
     window.add_panel(docked, "Docked", placement="dock")
-    check(window.settings_dock.count() == n_dock + 1
-          and window.settings_dock.widget(n_dock) is docked,
-          'placement="dock" adds an Equations & Settings tab')
+    check(window.popouts["module_docked"].panel is docked,
+          'the 0.9 placements "dock" and "sidebar" become pop-out windows too')
     ws = QLabel("workspace")
     window.add_panel(ws, "Bench", placement="workspace")
     switch = window.top_bar.workspace_switch
@@ -2725,21 +2741,14 @@ def main() -> None:
     check(window.workspace_widget("bench") is ws and window.current_workspace() == "bench"
           and window.workspaces.currentWidget() is window._workspace_keys["bench"],
           "clicking the switch shows that workspace")
-    dock = window.settings_dock
-    tab_shown = lambda w: dock.tab_bar.isTabVisible(dock.index_of(w))
-    check(tab_shown(window.equation_tab) and not tab_shown(window.rendering_tab)
-          and not tab_shown(window.coloring_tab)
-          and dock.summary_button(window.equation_tab).isVisibleTo(dock)
-          and not dock.summary_button(window.rendering_tab).isVisibleTo(dock),
-          "in a module workspace the plane-specific dock tabs (and summary buttons) hide; "
-          "Equation stays")
-    check(window.top_bar.view_switch.isHidden() and window.plane_frame.footer.isHidden(),
-          "...and so do Coupled | Single and each plane's footer (Layers, the orbit strip)")
+    check(not window.points_menu.isEnabled() and not window.layers_menu.isEnabled()
+          and not window.parameter_mode_menu.isEnabled() and window.map_menu.isEnabled(),
+          "in a module workspace the plane-only menus (Points, modes, Layers) disable; Map stays")
     window.show_workspace("explore")
     check(window.workspaces.currentWidget() is window.explore_workspace
           and switch.current() == "explore", "and back")
-    check(tab_shown(window.rendering_tab) and tab_shown(window.coloring_tab)
-          and not window.top_bar.view_switch.isHidden() and not window.plane_frame.footer.isHidden(),
+    check(window.points_menu.isEnabled() and window.layers_menu.isEnabled()
+          and window.parameter_mode_menu.isEnabled(),
           "back in Explore, they all return")
     bad = False
     try:
@@ -2850,7 +2859,12 @@ def main() -> None:
           "Save Experiment uses StandardKey.Save")
     check(window.open_experiment_action.shortcuts() == _usable(SK.Open),
           "Open Experiment uses StandardKey.Open")
-    check(window.export_image_action.shortcut() == QKeySequence("Ctrl+E"), "Export Image is Ctrl/Cmd+E")
+    check(window.export_image_action.shortcut() == QKeySequence("Shift+Ctrl+E"),
+          "Export Image is Shift+Ctrl/Cmd+E (Ctrl/Cmd+E is Edit equation…)")
+    check(window.edit_equation_action.shortcut() == QKeySequence("Ctrl+E")
+          and window.facts_action.shortcut() == QKeySequence("Ctrl+I")
+          and window.library_action.shortcut() == QKeySequence("Ctrl+L"),
+          "Edit equation… is Ctrl/Cmd+E, Facts Ctrl/Cmd+I, Library… Ctrl/Cmd+L")
     check(window.reset_view_action.shortcut() == QKeySequence("Ctrl+0"), "Reset View is Ctrl/Cmd+0")
     check(window.settings_action.shortcuts() == sandbox_module.preferences_shortcuts(),
           "Settings uses the platform Preferences binding")
@@ -2877,38 +2891,39 @@ def main() -> None:
     window.zoom_out_action.trigger()
     check(abs(focused_view.pane.viewport.scale - 1.0) < 1e-12, "View > Zoom Out undoes it")
 
-    destinations = window.go_to_destinations()
-    check(len(window.tab_actions) == min(len(destinations), 9)
-          and all(a.shortcut() == QKeySequence(f"Ctrl+{i + 1}") for i, a in enumerate(window.tab_actions))
-          and all(a.text() == destinations[i][0] for i, a in enumerate(window.tab_actions))
-          and [d[0] for d in destinations]
-          == [window.sidebar.tab_text(i) for i in range(window.sidebar.count())]
-          + [window.settings_dock.tab_text(i) for i in range(3)] + ["Orbit"]
-          + [window.settings_dock.tab_text(i) for i in range(3, window.settings_dock.count())]
-          + (["Switch Workspace"] if len(window._workspace_keys) > 1 else [])
-          and [d[0] for d in destinations[:3]] == ["Facts", "Library", "Info"],
-          "Ctrl/Cmd+1.. go to the sidebar tabs (Facts, Library, Info, then module tabs), then "
-          "the built-in dock tabs, Orbit, then module dock tabs, in order")
-    window.tab_actions[1].trigger()
-    check(window.sidebar.current_widget() is window.library_panel,
-          "triggering Ctrl+2's action selects the Library sidebar tab")
-    window.settings_dock.hide()
-    window.settings_dock.set_collapsed(True)
+    print("\nkeyboard: mode shortcuts (View ▸ Parameter plane / Dynamical plane):")
+    pmodes, dmodes = sandbox_module.VIEW_PARAMETER_MODES, sandbox_module.VIEW_DYNAMICAL_MODES
+    check([window.mode_actions[m].shortcut() for m in pmodes]
+          == [QKeySequence(f"Ctrl+{i + 1}") for i in range(len(pmodes))]
+          and [window.mode_actions[m].shortcut() for m in dmodes]
+          == [QKeySequence(f"Shift+Ctrl+{i + 1}") for i in range(len(dmodes))],
+          "Ctrl/Cmd+1..8 are the parameter-plane modes and Shift+Ctrl/Cmd+1..5 the "
+          "dynamical-plane modes, in menu order")
     window.coupled_view_action.setChecked(True)
+    window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
-    orbit_action = next(a for a in window.tab_actions if a.text() == "Orbit")
-    check(destinations.index(next(d for d in destinations if d[0] == "Orbit"))
-          == 3 + (window.sidebar.count() - 3) + 3,
-          "Orbit comes right after Coloring (Ctrl/Cmd+7 when no module adds a sidebar tab)")
+    window.mode_actions["parameter_period"].trigger()
+    window.mode_actions["basin"].trigger()
+    check(window.pane.render_mode == "parameter_period" and window.pane2.render_mode == "basin",
+          "in Couple view a mode goes to the plane showing that kind of plane, wherever focus is")
+    check(window.mode_actions["parameter_period"].isChecked()
+          and window.mode_actions["basin"].isChecked()
+          and not window.mode_actions["parameter"].isChecked(),
+          "...and the menu checks each plane's current mode")
+    window.mode_actions["parameter"].trigger()
+    window.mode_actions["julia"].trigger()
+
+    print("\nkeyboard: Orbit… puts the cursor in z0:")
     window.activateWindow()
-    orbit_action.trigger()
+    window.orbit_action.trigger()
     QApplication.processEvents()
+    check(window.orbit_window.isVisible() and window.orbit_window.isWindow()
+          and not window.orbit_window.isModal(),
+          "Points ▸ Orbit… opens the floating, non-modal Orbit window")
     check(window.z0_field.line_edit.hasFocus() or QApplication.focusWidget() is window.z0_field.line_edit,
-          "Orbit's Ctrl+N puts the cursor in the orbit strip's z0 field")
-    check(window.settings_dock.isHidden() and window.settings_dock.is_collapsed(),
-          "...and leaves the bottom dock alone (Orbit is not a dock tab any more)")
-    window.settings_dock.show()
-    next(a for a in window.tab_actions if a.text() == "Equation").trigger()
+          "...with the cursor in its z0 field")
+    window.orbit_window.hide()
+    window.activateWindow()
 
     print("\nkeyboard: Undo/Redo routing:")
     equation_calls = []
@@ -3156,21 +3171,30 @@ def main() -> None:
         lib._list.itemDoubleClicked.emit(lib._list.currentItem())
         return loaded == [1]
 
-    def agree_tabs():
-        first, last = reg.entry("app.go_to_tab").binding.sequences
-        return (window.tab_actions[0].shortcut() == QKeySequence(first) and
-                len(window.tab_actions) == min(len(window.go_to_destinations()), 9) and
-                all(a.shortcut() == QKeySequence(f"{first[:-1]}{i + 1}")
-                    for i, a in enumerate(window.tab_actions)) and
-                QKeySequence(last).toString().startswith(first[:-1]))
+    def agree_modes(control_id, modes, pane, other_mode):
+        first, last = reg.entry(control_id).binding.sequences
+        ok = ([window.mode_actions[m].shortcut() for m in modes]
+              == [QKeySequence(f"{first[:-1]}{i + 1}") for i in range(len(modes))]
+              and QKeySequence(last) == window.mode_actions[modes[-1]].shortcut())
+        window.coupled_view_action.setChecked(True)
+        window.mode_actions[modes[1]].trigger()
+        ok = ok and pane.render_mode == modes[1]
+        window.mode_actions[modes[0]].trigger()
+        return ok and pane.render_mode == modes[0]
 
-    def agree_info():
-        window.sidebar.set_current_widget(window.library_panel)
-        window.sidebar.set_collapsed(True)
-        window.info_action.trigger()
-        ok = window.sidebar.current_widget() is window.info_panel and \
-            not window.sidebar.is_collapsed() and agree_action(window.info_action, "app.info")
-        window.sidebar.set_current_widget(window.library_panel)
+    def agree_window(action, window_, control_id):
+        window_.hide()
+        action.trigger()
+        ok = window_.isVisible() and agree_action(action, control_id)
+        window_.hide()
+        return ok
+
+    def agree_edit_equation():
+        window.equation_popover.hide()
+        window.edit_equation_action.trigger()
+        ok = (window.equation_popover.isVisible()
+              and agree_action(window.edit_equation_action, "app.edit_equation"))
+        window.equation_popover.hide()
         return ok
 
     AGREEMENT = {
@@ -3202,8 +3226,19 @@ def main() -> None:
         "app.settings": lambda: agree_action(window.settings_action, "app.settings"),
         "app.undo": lambda: agree_action(window.undo_action, "app.undo"),
         "app.redo": lambda: agree_action(window.redo_action, "app.redo"),
-        "app.go_to_tab": agree_tabs,
-        "app.info": agree_info,
+        "app.parameter_mode": lambda: agree_modes("app.parameter_mode",
+                                                  sandbox_module.VIEW_PARAMETER_MODES, window.pane,
+                                                  "julia"),
+        "app.dynamical_mode": lambda: agree_modes("app.dynamical_mode",
+                                                  sandbox_module.VIEW_DYNAMICAL_MODES, window.pane2,
+                                                  "parameter"),
+        "app.edit_equation": agree_edit_equation,
+        "app.command_box": lambda: agree_window(window.command_box_action, window.command_box,
+                                                "app.command_box"),
+        "app.facts": lambda: agree_window(window.facts_action, window.facts_window, "app.facts"),
+        "app.library": lambda: agree_window(window.library_action, window.library_window,
+                                            "app.library"),
+        "app.info": lambda: agree_window(window.info_action, window.info_window, "app.info"),
     }
     for control in reg.CONTROLS:
         if control.binding is not None and control.id in AGREEMENT:
@@ -3217,128 +3252,94 @@ def main() -> None:
     _kb_reset()
 
     # ---- UI redesign, Step 3: planes -------------------------------------------------
-    print("\nplanes: headers and segmented mode controls:")
+    print("\nplanes: corner labels and the View menu's modes:")
     window.coupled_view_action.setChecked(True)
     window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
     left, right = window.plane_frame, window.plane_frame2
-    check(left.title_label.text() == "PARAMETER PLANE" and left.title_label.property("plane") == "parameter"
-          and right.title_label.text() == "DYNAMICAL PLANE" and right.title_label.property("plane") == "dynamical",
-          "pane headers name their plane in caps, with the plane's accent property")
-    check(left.mode_control.items() + left.mode_control.overflow_items()
-          == sandbox_module.PARAMETER_MODE_ORDER
-          and right.mode_control.items() + right.mode_control.overflow_items()
-          == sandbox_module.DYNAMICAL_MODE_ORDER,
-          "Coupled: the left pane offers only parameter-plane modes, the right only dynamical")
-    check(left.mode_control.labels() == ["Escape", "Green's", "Cycles", "Period"]
-          and right.mode_control.labels() == ["Escape", "Basins", "Green's"]
-          and left.mode_control.overflow_items() == sandbox_module.PARAMETER_MODE_MORE
-          and right.mode_control.overflow_items() == sandbox_module.DYNAMICAL_MODE_MORE
-          and not any(m in left.mode_control.labels() + right.mode_control.labels()
-                      for m in sandbox_module.RENDER_MODES),
-          "segments show friendly labels, never the RENDER_MODES ids")
-    check(all(left.mode_control.button(m).toolTip() for m in left.mode_control.items())
-          and left.mode_control.button("parameter_basin").toolTip().startswith("Number of attracting cycles"),
-          "each segment's tooltip gives the full name")
+    check(not hasattr(left, "title_label") and not hasattr(left, "mode_control")
+          and not hasattr(left, "footer"),
+          "a plane is a bare framed image: no title, no mode buttons, no footer")
+    check(window.image_view.corner_label() == "parameter · Escape"
+          and window.image_view2.corner_label() == "dynamical · Escape"
+          and left.plane() == "parameter" and right.plane() == "dynamical",
+          "each plane's corner label names its plane and mode (\"parameter · Escape\")")
+    check(sandbox_module.ImageView.CORNER_LABEL_PX == 11, "the corner label is ~11 px")
+    def mode_menu(menu):
+        return [a.text() if a.isEnabled() else f"[{a.text()}]" for a in menu.actions() if a.text()]
+    check(mode_menu(window.parameter_mode_menu)
+          == ["[Escape & potential]", "Escape", "Green's", "[Attractors]", "Period", "Cycles",
+              "Targets", "[Lyapunov]", "Lyapunov", "L(a)", "Bifurcation measure"]
+          and mode_menu(window.dynamical_mode_menu)
+          == ["[Escape & potential]", "Escape", "Green's", "[Attractors]", "Basins", "Targets",
+              "[Lyapunov]", "Lyapunov"],
+          "View ▸ Parameter plane / Dynamical plane group the modes under Escape & potential, "
+          "Attractors and Lyapunov (disabled headers)")
+    check(window.mode_actions["parameter_basin"].toolTip().startswith("Number of attracting cycles"),
+          "each mode's tooltip gives the full name")
     reached = set()
-    for pane, frame in ((window.pane, left), (window.pane2, right)):
-        for mode in frame.mode_control.items():
-            frame.mode_control.button(mode).click()
-            if pane.render_mode == mode:
-                reached.add(mode)
-        for mode in frame.mode_control.overflow_items():
-            more = frame.mode_control.more_buttons()[0]
-            action = next(a for a in more.menu().actions() if a.data() == mode)
-            action.trigger()
-            if pane.render_mode == mode and more.text() == f"{sandbox_module.MODE_LABELS[mode][0]} ▾":
-                reached.add(mode)
+    for mode, action in window.mode_actions.items():
+        action.trigger()
+        pane = window.pane if mode in sandbox_module.PARAMETER_PLANE_MODES else window.pane2
+        if pane.render_mode == mode and action.isChecked():
+            reached.add(mode)
     check(reached == set(sandbox_module.RENDER_MODES),
-          "Coupled: every RENDER_MODES id is reachable by a segment or the More ▾ menu")
+          "Couple view: every RENDER_MODES id is reachable from the View menu, each on its "
+          "own plane")
+    window.mode_combo.setCurrentText("parameter_lyapunov")
+    check(window.image_view.corner_label() == "parameter · Lyapunov",
+          "the corner label follows the mode (\"parameter · Lyapunov\")")
     window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
-    check(all(b.sizeHint().width() >= b.fontMetrics().horizontalAdvance(b.text())
-              for f in (left, right) for b in (f.mode_control.button(m) for m in f.mode_control.items())),
-          "no segment label is elided")
 
     window._set_focused_pane(window.pane)
     window.coupled_view_action.setChecked(False)
-    check(window.top_bar.view_switch.current() is False, "View > Coupled View off = top bar on Single")
-    check(left.mode_control.items() + left.mode_control.overflow_items()
-          == sandbox_module.PARAMETER_MODE_PRIMARY + sandbox_module.DYNAMICAL_MODE_PRIMARY
-          + sandbox_module.PARAMETER_MODE_MORE + sandbox_module.DYNAMICAL_MODE_MORE
-          and len(left.mode_control.more_buttons()) == 2,
-          "Single: one pane offers every mode, each plane's newest behind its own More ▾")
-    reached = set()
-    for mode in left.mode_control.items() + left.mode_control.overflow_items():
-        left.mode_control.trigger(mode)
-        if window.pane.render_mode == mode:
-            reached.add(mode)
-        check(left.title_label.text() == ("PARAMETER PLANE" if mode in sandbox_module.PARAMETER_PLANE_MODES
-                                          else "DYNAMICAL PLANE"),
-              f"Single: the header follows the mode's plane ({mode})")
-    check(reached == set(sandbox_module.RENDER_MODES),
-          "Single: every RENDER_MODES id is reachable from the one pane's segments")
-    window.top_bar.view_switch.button(True).click()
-    check(window.coupled_view_action.isChecked(), "clicking Coupled in the top bar checks the menu item")
+    check(window.single_view_action.isChecked() and not window.plane_frame2.isVisibleTo(window),
+          "View ▸ Single view: Couple view unchecks, only the focused plane shows")
+    window.mode_actions["basin"].trigger()
+    check(window.pane.render_mode == "basin"
+          and window.image_view.corner_label() == "dynamical · Basins"
+          and window.plane_frame.plane() == "dynamical",
+          "Single: a mode acts on the one showing plane; its label follows the mode's plane")
+    window.mode_actions["parameter_period"].trigger()
+    check(window.pane.render_mode == "parameter_period"
+          and window.image_view.corner_label() == "parameter · Period",
+          "...both ways")
+    window.coupled_view_action.setChecked(True)
+    check(not window.single_view_action.isChecked() and window.plane_frame2.isVisibleTo(window),
+          "Couple view brings both planes back")
     window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
 
-    print("\nplanes: one Layers ▾ menu per plane mirrors the View menu:")
-    check(left.visible_layer_keys() == [sandbox_module.PARAM_MARKER_TOGGLE_KEY,
-                                        sandbox_module.CROSSHAIR_TOGGLE_KEY,
-                                        *sandbox_module.FOUND_LAYER_KEYS,
-                                        sandbox_module.COMPONENT_BOUNDARY_LAYER_KEY],
-          "parameter pane Layers: Marker, Crosshair, Centres, Bifurcation points, Misiurewicz "
-          "points, Component boundary")
-    check(right.visible_layer_keys() == [CRITICAL_POINTS_LAYER_KEY, sandbox_module.CRITICAL_TRACE_KEY,
-                                         sandbox_module.ORBIT_TOGGLE_KEY,
-                                         sandbox_module.ORBIT_CONNECT_LINES_KEY,
-                                         sandbox_module.FIXED_POINTS_LAYER_KEY,
-                                         ATTRACTING_CYCLES_LAYER_KEY, CYCLE_TRACE_KEY,
-                                         sandbox_module.PREIMAGES_LAYER_KEY],
-          "dynamical pane Layers: Critical points (+trace), Orbit (+connect points), Fixed "
-          "points, Cycles (+trace), Pre-images")
-    check(set(right.layers_button._rows) == {t.key for t in sandbox_module.overlay_toggles()}
-          | {sandbox_module.ORBIT_CONNECT_LINES_KEY},
-          "every pane's Layers rows are built from the one overlay_toggles() list")
-    check(not hasattr(left, "chip_row"), "the row of overlay chips under each plane is gone")
-    box = right.layers_button.checkbox(CRITICAL_POINTS_LAYER_KEY)
-    trace_box = right.layers_button.checkbox(sandbox_module.CRITICAL_TRACE_KEY)
-    was = window.critical_points_action.isChecked()
-    count_before = right.layers_button.count_on()
-    box.click()
-    check(window.critical_points_action.isChecked() is (not was)
-          and window.image_view2._layer_enabled[CRITICAL_POINTS_LAYER_KEY] is (not was),
-          "clicking a Layers checkbox toggles its View-menu action and the overlay")
-    check(right.layers_button.count_on() == count_before + (1 if not was else -1)
-          and right.layers_button.text() == (f"Layers ▾ {right.layers_button.count_on()}"
-                                              if right.layers_button.count_on() else "Layers ▾"),
-          "the button shows how many layers are on (Layers ▾ N)")
-    window.critical_points_action.setChecked(False)
-    check(not box.isChecked() and not trace_box.isEnabled(),
-          "unchecking the menu item unchecks the row, and its trace row is disabled")
-    window.critical_points_action.setChecked(True)
-    check(trace_box.isEnabled(), "...and re-enabled with its layer")
-    window.critical_points_action.setChecked(was)
-    check(trace_box.property("secondary") is True, "trace rows are indented secondary rows")
-    check(not box.icon().isNull(), "each layer row has its colour swatch")
-    check(not window.legend_action.isChecked() and not window.image_view._show_legend,
-          "the painted legend is off by default (the Layers rows carry the swatches)")
-    crosshair = left.layers_button.checkbox(sandbox_module.CROSSHAIR_TOGGLE_KEY)
-    crosshair.click()
-    check(window.image_view.overlay_on(sandbox_module.CROSSHAIR_TOGGLE_KEY)
-          and window.crosshair_action.isChecked(), "the Crosshair row turns the crosshair on")
-    crosshair.click()
-    left.layers_button.toggle_popover()
-    QApplication.processEvents()
-    pop = left.layers_button.popover
-    avail = pop.screen().availableGeometry()
-    check(pop.isVisible() and avail.contains(pop.geometry()),
-          "the Layers popover opens inside the screen (app.popups placement)")
-    left.layers_button.toggle_popover()
-    check(not pop.isVisible(), "...and clicking Layers again closes it")
+    check(window.plane_labels_action.isChecked() and window.image_view.shows_corner_label(),
+          "View ▸ Plane labels is on by default")
+    window.plane_labels_action.setChecked(False)
+    check(not window.image_view.shows_corner_label() and not window.image_view2.shows_corner_label(),
+          "...and turns both planes' corner labels off")
+    window.plane_labels_action.setChecked(True)
 
-    print("\nplanes: readout chips and the status-bar readout:")
+    print("\nplanes: View ▸ Layers is the one place for the overlay switches:")
+    check(not hasattr(left, "layers_button"), "the per-plane Layers ▾ popovers are gone")
+    keys = {t.key for t in sandbox_module.overlay_toggles()}
+    check(set(window.overlay_actions) == keys
+          and all(window.overlay_actions[k] in window.layers_menu.actions() for k in keys),
+          "every overlay_toggles() entry has its View ▸ Layers action")
+    trace = window.overlay_actions[sandbox_module.CRITICAL_TRACE_KEY]
+    was = window.critical_points_action.isChecked()
+    window.critical_points_action.setChecked(False)
+    check(not trace.isEnabled(), "a trace's action is disabled while its layer is off")
+    window.critical_points_action.setChecked(True)
+    check(trace.isEnabled() and window.image_view2._layer_enabled[CRITICAL_POINTS_LAYER_KEY],
+          "...and enabled with it; the layer reaches the plane")
+    window.critical_points_action.setChecked(was)
+    check(not window.legend_action.isChecked() and not window.image_view._show_legend,
+          "the painted legend is off by default")
+    window.crosshair_action.setChecked(True)
+    check(window.image_view.overlay_on(sandbox_module.CROSSHAIR_TOGGLE_KEY),
+          "the Crosshair action turns the crosshair on")
+    window.crosshair_action.setChecked(False)
+
+    print("\nplanes: readout chips and the header-bar readout:")
     window.session.param = complex(-0.1226, 0.7449)
     chips = window.image_view.readout_chips()
     check(chips[0] == ("a", "−0.1226 + 0.7449i") and chips[1][1].startswith("×"),
@@ -3350,11 +3351,50 @@ def main() -> None:
     chips2 = window.image_view2.readout_chips()
     check(chips2[0] == ("z₀", "0.5500 − 0.3500i") and chips2[1][1].startswith("n 3"),
           "dynamical pane readout chips: z0, then n and the orbit's fate")
+
+    print("\nthe orbit overlay (the readout bar, editable on click):")
+    v2 = window.image_view2
+    ov = v2.orbit_overlay
+    QApplication.processEvents()
+    check(ov.isVisible() and ov.readout.text().startswith("z₀ 0.5500 − 0.3500i · n 3")
+          and not ov.is_expanded() and not ov.controls.isVisible(),
+          f"an orbit exists: the bar shows its readout, not yet editable ({ov.readout.text()!r})")
+    rect = v2._display_rect()
+    check(ov.geometry().left() >= rect.left() and ov.geometry().bottom() <= rect.bottom()
+          and ov.geometry().bottom() > rect.bottom() - 60,
+          "...at the bottom-left of the dynamical image")
+    check(not window.image_view.orbit_overlay.isVisible(), "the parameter plane has no orbit bar")
+    QTest.mouseClick(ov, Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+    check(ov.is_expanded() and ov.controls.isVisible() and ov.z0_field.value == complex(0.55, -0.35),
+          "a click makes it editable: z₀ (filled in), Step, N, Run N, Clear")
+    ov.step_button.click()
+    check(v2.orbit_tracker.state.n == 4 and "n 4" in ov.readout.text(), "Step steps the orbit")
+    ov.n_spin.setValue(5)
+    ov.run_button.click()
+    check(v2.orbit_tracker.state.n == 9, "Run N runs N steps")
+    ov.z0_field._line_edit.setText("0.1+0.2i")
+    ov.z0_field._on_editing_finished()
+    check(v2.orbit_tracker.state.z0 == complex(0.1, 0.2) and v2.orbit_tracker.state.n == 0,
+          "a new z₀ re-seeds the orbit there")
+    target = v2._complex_to_display_pixel(complex(-0.3, 0.4)).toPoint()
+    QTest.mouseClick(v2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target)
+    QApplication.processEvents()
+    check(not ov.is_expanded() and abs(v2.orbit_tracker.state.z0 - complex(-0.3, 0.4)) < 0.05,
+          "clicking the plane still seeds z₀ (and folds the bar back to the readout)")
+    QTest.mouseClick(ov, Qt.MouseButton.LeftButton)
+    ov.clear_button.click()
+    QTest.qWait(400)
+    check(v2.orbit_tracker.state is None and not ov.isVisible() and not ov.is_expanded(),
+          "Clear clears the orbit, and the bar fades out")
+    check(window.orbit_action in window.points_menu.actions(),
+          "Points ▸ Orbit… still has the full controls")
+    v2.seed_orbit(complex(0.55, -0.35))
     window.image_view2.clear_orbit()
     center = window.image_view.rect().center()
     check(window.image_view.cursor_readout_text(center).startswith("a = ")
           and window.image_view2.cursor_readout_text(center).startswith("z = "),
-          "the status-bar readout says a = on the parameter plane and z = on the dynamical plane")
+          "the cursor readout says a = on the parameter plane and z = on the dynamical plane")
 
     print("\nplanes: off-screen parameter marker:")
     window.image_view.resize(300, 300)
@@ -3499,19 +3539,22 @@ def main() -> None:
     wait_for(lambda: window.thumbnailer.pending() == 0, timeout_ms=60000)
     lib._select_by_name("mandelbrot")
     lib._load_selected()
-    window.sidebar.reveal(window.info_panel)
+    window.info_window.open()
     rows = dict(window.info_panel.this_map_rows())
     check(rows.get("Degree") == "2" and "∞" in rows.get("Critical points", "")
           and any(k.startswith("Orbit of") for k in rows),
           "Info's This map section: degree, critical points (∞ included), each critical orbit's fate")
     check("This map" in window.info_panel.toPlainText(), "...shown after the controls")
+    window.info_window.hide()
 
     # ---- UI redesign, Step 5: dock tabs --------------------------------------------------
-    print("\ndock: Equation tab (Return applies, inline errors, parameter table):")
+    print("\nequation editor (Return applies, inline errors, parameter table):")
     eq = window.equation_panel
     lib._select_by_name("mandelbrot")
     lib._load_selected()
-    window.settings_dock.reveal(window.equation_tab)
+    window.top_bar.map_chip.click()
+    check(window.equation_popover.isVisible() and window.equation_popover.isAncestorOf(eq),
+          "clicking f(z) in the header bar opens the equation editor")
     eq._formula_edit.setText("z^2 + a + 0.25")
     QTest.keyClick(eq._formula_edit, Qt.Key.Key_Return)
     check(window.session.map.to_formula().replace(" ", "").startswith("z^2")
@@ -3524,8 +3567,17 @@ def main() -> None:
     check(eq._error_label.text() == "" and not eq._formula_edit.property("invalid"),
           "...and clears as soon as the text parses")
     QTest.keyClick(eq._formula_edit, Qt.Key.Key_Return)
-    check(window.param_field.parent() is not None and eq.isAncestorOf(window.param_field),
-          "the active parameter's value field (the old toolbar a =) sits in the parameter table")
+    check(window.param_field.parent() is window.top_bar and not eq.isAncestorOf(window.param_field)
+          and window.param_field.isVisibleTo(window.top_bar)
+          and window.top_bar.param_name_label.text() == "a =",
+          "the active parameter's value field is in the header bar (a =), edited in place")
+    check(eq.isAncestorOf(window.editor_param_field) and window.editor_param_field.isVisibleTo(eq)
+          and window.editor_param_field.value == window.param_field.value,
+          "the editor panel holds the value of a too (its parameter table's active row)")
+    window.editor_param_field._line_edit.setText("0.3-0.1i")
+    window.editor_param_field._on_editing_finished()
+    check(window.session.param == complex(0.3, -0.1) and window.param_field.value == complex(0.3, -0.1),
+          "typing a in the editor sets it, and the header bar's field follows")
     radios = eq._plane_group.buttons()
     check(len(radios) == 1 and radios[0].isChecked() and radios[0].property("paramName") == "a",
           "one row per parameter, with its 'on plane' radio checked for the active one")
@@ -3543,8 +3595,9 @@ def main() -> None:
     window.image_view.mousePressEvent(_FakeMouseEvent(target))
     window.image_view.mouseReleaseEvent(_FakeMouseEvent(target))
     check(abs(window.param_field.value - window.session.param) < 1e-12
+          and window.editor_param_field.value == window.param_field.value
           and abs(window.session.param - complex(-0.5, 0.25)) < 0.05,
-          "clicking the parameter plane updates the field")
+          "clicking the parameter plane updates the field (header bar and editor)")
     before = window.session.param
     window.image_view._held_arrows = {1 + 0j}
     window.image_view._do_nudge()
@@ -3582,47 +3635,59 @@ def main() -> None:
     rp._apply()
     check(rp.errors() == {}, "...and the error clears once fixed")
 
-    print("\norbit strip under the dynamical plane (artboard D):")
+    print("\nRender ▸ Engine:")
+    check([a.text() for a in window.engine_menu.actions()]
+          == ["Auto", "GPU float32", "GPU float64", "CPU"]
+          and window.engine_actions[window.session.settings.engine].isChecked(),
+          "Render ▸ Engine lists Auto · GPU float32 · GPU float64 · CPU, the current one checked")
+    engine_before = window.session.settings.engine
+    window.engine_actions["cpu"].trigger()
+    check(window.session.settings.engine == "cpu" and window.engine_actions["cpu"].isChecked()
+          and window.rendering_panel._widgets["engine"].currentData() == "cpu",
+          "choosing CPU sets the engine setting (and the Rendering window shows it)")
+    window.engine_actions[engine_before].trigger()
+    check(window.session.settings.engine == engine_before, "...and back")
+
+    print("\nthe Orbit window (Points ▸ Orbit…):")
     window.coupled_view_action.setChecked(True)
     window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
     QApplication.processEvents()
     strip = window.orbit_panel
-    check(window.plane_frame2.strip is strip and window.plane_frame2.isAncestorOf(strip)
-          and strip.isAncestorOf(window.z0_field) and window.plane_frame.strip is None,
-          "the orbit strip (z0, Step, Run N, Clear) sits under the dynamical plane, not in a tab")
-    check(strip.isVisible() and strip.width() == window.plane_frame2.image_frame.width(),
-          "...always visible, the same width as that plane")
-    check(strip.trailing() is window.plane_frame2.layers_button,
-          "...and carries that plane's Layers button on its right")
+    check(window.orbit_window.isAncestorOf(strip) and strip.isAncestorOf(window.z0_field)
+          and window.orbit_window.windowFlags() & Qt.WindowType.Tool,
+          "z0, Step, Run N, Clear and the readout live in a floating tool window")
+    check(strip.isEnabled() and strip.image_view is window.image_view2,
+          "...driving the dynamical plane")
     window.mode_combo.setCurrentText("julia")
     window.mode_combo2.setCurrentText("parameter")
     window._set_focused_pane(window.pane)
     QApplication.processEvents()
-    check(window.plane_frame.strip is strip and window.plane_frame2.strip is None
-          and window.plane_frame2.layers_button.parent() is window.plane_frame2.tool_row,
-          "swap the planes and the strip moves under the new dynamical plane")
+    check(strip.image_view is window.image_view,
+          "swap the planes and it drives the new dynamical plane")
+    window.coupled_view_action.setChecked(False)
+    window._set_focused_pane(window.pane2)
+    check(not strip.isEnabled(), "Single view on the parameter plane: its controls disable")
+    window.coupled_view_action.setChecked(True)
     window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
     QApplication.processEvents()
-    image_bottom = window.plane_frame2.image_frame.mapTo(window, window.plane_frame2.image_frame.rect().bottomLeft()).y()
-    strip_top = strip.mapTo(window, strip.rect().topLeft()).y()
-    strip_bottom = strip.mapTo(window, strip.rect().bottomLeft()).y()
-    check(0 < strip_top - image_bottom <= 12 and strip_bottom < window.settings_dock.geometry().top(),
-          "the strip is directly under the image and above the bottom dock")
-    connect_row = window.plane_frame2.layers_button.checkbox(sandbox_module.ORBIT_CONNECT_LINES_KEY)
-    connect_row.setChecked(False)
-    check(not window.orbit_connect_lines_action.isChecked(),
-          "Connect orbit points (a Layers row under Orbit) drives the menu item")
+    window.orbit_connect_lines_action.setChecked(False)
+    check(not window.image_view2._orbit_connect_lines,
+          "Connect Orbit Points (View ▸ Layers) drives the orbit's lines")
     window.orbit_connect_lines_action.setChecked(True)
-    check(connect_row.isChecked(), "...and the menu item drives the row")
+    target = window.image_view2._complex_to_display_pixel(complex(0.2, -0.1)).toPoint()
+    window.image_view2.mousePressEvent(_FakeMouseEvent(target))
+    window.image_view2.mouseReleaseEvent(_FakeMouseEvent(target))
+    check(abs(window.z0_field.value - complex(0.2, -0.1)) < 0.05,
+          "clicking the dynamical plane still seeds z0 (the Orbit window's field follows)")
     window.image_view2.seed_orbit(complex(0.1, 0.1))
     window.image_view2.step_orbit(3)
     check(strip.readout_text().startswith("n = 3 · z₃ = "),
           "the strip's readout line: n = 3 · z₃ = …")
 
     # ---- Part 2: detection --------------------------------------------------------------
-    print("\ndetection: Find row, found points, pre-images:")
+    print("\ndetection: the Points menu, found points, pre-images:")
     window.library_panel._select_by_name("mandelbrot")
     window.library_panel._load_selected()
     window.coupled_view_action.setChecked(True)
@@ -3632,15 +3697,15 @@ def main() -> None:
     family = window._family_key()
     window.session.found.clear(family)
     window._refresh_found()
-    check(window.plane_frame.tools() is window.find_row and window.plane_frame2.tools() is None
-          and [b.text() for b in (window.find_centre_button, window.find_bifurcation_button,
-                                  window.find_misiurewicz_button, window.show_found_button)]
-          == ["Centre", "Bifurcation ▾", "Misiurewicz ▾", "Show found"],
-          "the Find row (Centre, Bifurcation, Misiurewicz, Show found) sits under the parameter plane")
+    check([a.text() for a in window.points_menu.actions() if a.text()]
+          == ["Find centre...", "Find bifurcation...",
+              f"Mark all bond points (q ≤ {sandbox_module.detection.MARK_ALL_MAX_Q})",
+              "Trace component boundary", "Find Misiurewicz...", "Pre-images...",
+              "Clear pre-images", "Orbit...", "Show found points", "Clear found"],
+          "the Points menu replaces the Find row and the orbit strip's Pre-images button")
     check({sandbox_module.FOUND_CENTRES_LAYER_KEY, sandbox_module.FOUND_BIFURCATIONS_LAYER_KEY,
-           sandbox_module.FOUND_MISIUREWICZ_LAYER_KEY, sandbox_module.COMPONENT_BOUNDARY_LAYER_KEY}
-          <= set(window.plane_frame.visible_layer_keys())
-          and sandbox_module.PREIMAGES_LAYER_KEY in window.plane_frame2.visible_layer_keys(),
+           sandbox_module.FOUND_MISIUREWICZ_LAYER_KEY, sandbox_module.COMPONENT_BOUNDARY_LAYER_KEY,
+           sandbox_module.PREIMAGES_LAYER_KEY} <= set(window.overlay_actions),
           "each kind of found point, the boundary and the pre-images are their own Layers entries")
     check(window.facts_panel._found_group.isHidden(), "nothing found yet: the Found section is hidden")
 
@@ -3667,13 +3732,49 @@ def main() -> None:
     check(("bifurcation", -0.75, 0.0) in kinds and ("centre", 0.0, 0.0) in kinds,
           "Bifurcation 1/2 from inside the main cardioid: a = -0.75 (and the cardioid's centre 0)")
     window._apply_param_change(complex(-1.95, 0))
-    window.misiurewicz_k.setValue(2)
-    window.misiurewicz_p.setValue(1)
-    window.find_misiurewicz()
+    window.find_misiurewicz(2, 1)
     window.wait_for_finder()
     mis = [p for p in window.session.found.points(family) if p.kind == "misiurewicz"]
     check(len(mis) == 1 and close(mis[0].a, -2, 1e-12) and (mis[0].preperiod, mis[0].period) == (2, 1),
           "Misiurewicz (2, 1) from -1.95: a = -2")
+
+    from app.points_dialogs import (COMPONENT_LAST, FindBifurcationDialog, FindCentreDialog,
+                                    FindMisiurewiczDialog, PreimagesDialog)
+    seen: list = []
+
+    def answer(values_for):
+        def ask(dialog):
+            seen.append(dialog)
+            check(not dialog.isVisible() and dialog.isModal()
+                  and dialog.find_button.text() == "Find",
+                  f"{type(dialog).__name__}: a small dialog with Find and Cancel")
+            return values_for(dialog)
+        return ask
+
+    window._apply_param_change(complex(-0.1, 0.7))
+    window.ask_points = answer(lambda d: None)
+    job_before = window._finder_job_id
+    window.find_centre_action.trigger()
+    check(isinstance(seen[-1], FindCentreDialog) and seen[-1].start.value == complex(-0.1, 0.7)
+          and seen[-1].period.value() == 3 and window._finder_job_id == job_before,
+          "Find centre… defaults to the current a and the period detected there; Cancel runs nothing")
+    window.ask_points = answer(lambda d: (complex(-1.1, 0.1), 2))
+    window.find_centre_action.trigger()
+    window.wait_for_finder()
+    check(any(p.kind == "centre" and p.period == 2 and close(p.a, -1, 1e-12)
+              for p in window.session.found.points(family)),
+          "Find with another start a and n runs from the dialog's values (centre -1, period 2)")
+    window.ask_points = answer(lambda d: (d.start.value, 1, 3, COMPONENT_LAST))
+    window.find_bifurcation_action.trigger()
+    window.wait_for_finder()
+    check(isinstance(seen[-1], FindBifurcationDialog) and seen[-1].p.maximum() == seen[-1].q.value() - 1,
+          "Find bifurcation… asks p/q (p < q) and which component")
+    window.ask_points = answer(lambda d: (complex(-1.95, 0), d.k.value(), d.p.value()))
+    window.find_misiurewicz_action.trigger()
+    window.wait_for_finder()
+    check(isinstance(seen[-1], FindMisiurewiczDialog) and window.misiurewicz_type == (2, 1),
+          "Find Misiurewicz… asks k and p (starting from the last ones)")
+    window._apply_param_change(complex(-1.95, 0))
 
     window._apply_param_change(complex(1.0, 0))
     window.ask_period = lambda: None
@@ -3704,10 +3805,10 @@ def main() -> None:
     check(close(window.session.param, complex(-0.12256116687665, 0.74486176661974), 1e-12),
           "clicking a row of the Found section sets a there too")
 
-    window.show_found_button.setChecked(False)
+    window.show_found_action.setChecked(False)
     check(not any(window.overlay_actions[k].isChecked() for k in sandbox_module.FOUND_LAYER_KEYS),
-          "Show found off hides every kind of found point")
-    window.show_found_button.setChecked(True)
+          "Points ▸ Show found off hides every kind of found point")
+    window.show_found_action.setChecked(True)
     check(all(window.overlay_actions[k].isChecked() for k in sandbox_module.FOUND_LAYER_KEYS),
           "...and on shows them again")
 
@@ -3718,39 +3819,40 @@ def main() -> None:
           == [p.to_dict() for p in window.session.found.points(family)],
           "found points are saved with the session (experiment snapshot round-trip)")
 
-    window.set_preimage_depth(2)
-    check(window.preimages_button.text() == "Pre-images · depth 2"
-          and window.orbit_panel.isAncestorOf(window.preimages_button),
-          "the orbit strip has Pre-images · depth 2")
+    window.set_preimage_depth(1)
     window.overlay_actions[sandbox_module.PREIMAGES_LAYER_KEY].setChecked(False)
     window.image_view2.seed_orbit(complex(0.3, 0.2))
     window.z0_field.set_value(complex(0.3, 0.2))
-    window.show_preimages(window.z0_field.value, "z₀")
+    window.ask_points = answer(lambda d: (d.source.value, 2))
+    window.preimages_action.trigger()
     window.wait_for_finder()
+    check(isinstance(seen[-1], PreimagesDialog) and seen[-1].source.value == complex(0.3, 0.2)
+          and window.preimage_depth == 2,
+          "Points ▸ Pre-images… defaults to z₀ and sets the depth")
     pre = window.image_view2._layer_points.get(sandbox_module.PREIMAGES_LAYER_KEY, [])
     check(len(pre) == 6 and sum(1 for e in pre if e[2] == "ring") == 2
           and window.overlay_actions[sandbox_module.PREIMAGES_LAYER_KEY].isChecked()
           and "6 points" in window.toast.text(),
           "Pre-images of z₀ at depth 2: 2 rings + 4 dots, the layer turned on, the count announced")
-    window.set_preimage_depth(6)
-    check(window.preimages_button.text() == "Pre-images · depth 6", "the arrow menu sets the depth (1-6)")
+    window.set_preimage_depth(9)
+    check(window.preimage_depth == 6, "the depth is clamped to 1-6")
     window.critical_points_action.setChecked(True)
     window.image_view2.refresh_layers()
     crit_px = window.image_view2._complex_to_display_pixel(0j)
     check(window.image_view2.marked_point_at(crit_px + QPointF(3, 2)) == 0j,
           "a right-click near a marked critical point targets it ('Pre-images of this point')")
-    window.clear_preimages()
+    window.clear_preimages_action.trigger()
     check(window.image_view2._layer_points.get(sandbox_module.PREIMAGES_LAYER_KEY) == [],
-          "Clear pre-images removes them")
+          "Points ▸ Clear pre-images removes them")
 
-    window.clear_found()
+    window.clear_found_action.trigger()
     check(window.session.found.points(family) == [] and window.facts_panel._found_group.isHidden(),
-          "Clear found forgets this family's points and hides the section")
+          "Points ▸ Clear found forgets this family's points and hides the section")
 
     # ---- Part 3: rational forms ------------------------------------------------------------
-    print("\nrational forms: the Equation tab's picker follows a:")
+    print("\nrational forms: the equation editor's picker follows a:")
     eqf = window.equation_panel
-    window.settings_dock.reveal(window.equation_tab)
+    window.edit_equation()
     lib._select_by_name("mcmullen2")
     lib._load_selected()
     eqf.set_form("partial")
@@ -3762,7 +3864,20 @@ def main() -> None:
           "a parameter-plane change re-derives the partial fractions at the new a (debounced)")
     check([a.text() for a in eqf.build_menu().actions()][1:] == ["From zeros & poles…", "From poles & residues…"],
           "Build ▾ lists the two new builders")
+    check([a.text() for a in window.build_menu.actions()]
+          == [a.text() for a in eqf.build_menu().actions()]
+          and not any("pole" in a.text().lower() and "add" in a.text().lower()
+                      for a in window.build_menu.actions()),
+          "Map ▸ Build has the same builders (no Add pole / Add zero)")
+    window.forms_menu.aboutToShow.emit()
+    check([a.text() for a in window.forms_menu.actions()]
+          == ["Expression", "Factored", "Partial fractions"]
+          and window.form_actions["partial"].isChecked(),
+          "Map ▸ Forms lists the three forms, the current one checked")
+    window.form_actions["factored"].trigger()
+    check(eqf.form() == "factored", "...and choosing one switches the editor's form")
     eqf.set_form("expression")
+    window.equation_popover.hide()
 
     # ---- UI redesign, Step 7: undo history of a; layout persistence ----------------------
     print("\nundo history of a (Cmd/Ctrl+Z in a plane):")
@@ -3793,112 +3908,89 @@ def main() -> None:
     eq_calls = []
     real_eq_undo = window.equation_panel.undo
     window.equation_panel.undo = lambda: eq_calls.append(1)
-    window._route_undo(redo=False, focus=window.equation_tab)
+    window._route_undo(redo=False, focus=window.equation_popover)
     window.equation_panel.undo = real_eq_undo
     check(eq_calls == [1] and window.session.param == a1,
           "outside a plane, Undo is still the Equation's (a is untouched)")
 
-    print("\nlayout: docks and sidebar round-trip through QSettings:")
+    print("\nlayout: window, splitter, plane labels and pop-outs round-trip through QSettings:")
     from PySide6.QtCore import QSettings
     layout_dir = tempfile.mkdtemp()
     layout_ini = os.path.join(layout_dir, "layout.ini")
     store = QSettings(layout_ini, QSettings.Format.IniFormat)
     window.reset_layout()
     window.resize(1389, 868)
-    window.sidebar.reveal(window.facts_panel)
-    window.settings_dock.reveal(window.coloring_tab)
-    window.settings_dock.set_collapsed(True)
+    window.plane_labels_action.setChecked(False)
     window.save_layout(store)
     other = sandbox_module.SandboxWindow(layout_settings=QSettings(layout_ini, QSettings.Format.IniFormat))
-    check(other.sidebar.current_widget() is other.facts_panel
-          and other.settings_dock.current_widget() is other.coloring_tab
-          and other.settings_dock.is_collapsed() and not other.sidebar.is_collapsed(),
-          "sidebar tab, dock tab and the dock's collapsed state are restored")
-    window.settings_dock.set_collapsed(False)
-    window.sidebar.hide()
-    window.save_layout(store)
+    check(not other.plane_labels_action.isChecked() and not other.image_view.shows_corner_label(),
+          "View ▸ Plane labels off is restored")
+    other.close()
+    window.plane_labels_action.setChecked(True)
+
     third = sandbox_module.SandboxWindow(layout_settings=QSettings(layout_ini, QSettings.Format.IniFormat))
     third.show()
     QApplication.processEvents()
-    check(third.sidebar.isHidden() and not third.settings_dock.is_collapsed(),
-          "a closed sidebar stays closed (saveState/restoreState)")
-    third.sidebar_action.trigger()
-    check(not third.sidebar.isHidden(), "View > Sidebar reopens it")
-    third.reset_layout()
+    third.facts_action.trigger()
     QApplication.processEvents()
-    dock3 = third.settings_dock
-    check(third.sidebar.current_widget() is third.facts_panel and not third.facts_panel.tables_expanded()
-          and third.facts_panel.tables.isHidden() and third.facts_panel._found_group.isHidden(),
-          "the sidebar opens on Facts: the summary, no Found section yet, the tables collapsed")
-    check([b.text() for b in dock3.summary_buttons()] == ["Edit · Build ▴", "Rendering", "Coloring"]
-          and dock3.tab_bar.isHidden() and third.dock_formula.plain_text() != ""
-          and "a</span> = " in third.dock_param_label.text(),
-          "the collapsed dock is one line: EQUATION, the typeset f(z), a, and Edit · Build ▴ · "
-          "Rendering · Coloring")
-    check(dock3.geometry().width() == third.width(),
-          "...spanning the whole window (not cut short at its title's width)")
-    dock3.summary_button(third.rendering_tab).click()
+    third.facts_window.resize(377, 511)
+    third.facts_window.move(third.facts_window.x() + 13, third.facts_window.y() + 7)
     QApplication.processEvents()
-    check(not dock3.is_collapsed() and dock3.current_widget() is third.rendering_tab
-          and dock3.summary_button(third.rendering_tab).isChecked() and dock3.height() > 120,
-          "a summary button expands the dock to its tab")
-    dock3.summary_button(third.equation_tab).click()
-    check(not dock3.is_collapsed() and dock3.current_widget() is third.equation_tab
-          and dock3.summary_button(third.equation_tab).text() == "Edit · Build ▾",
-          "another button switches tabs (Edit · Build ▾ while it is open)")
-    dock3.summary_button(third.equation_tab).click()
+    size, pos = third.facts_window.size(), third.facts_window.pos()
+    third.facts_action.trigger()   # View ▸ Facts again closes it (and saves where it was)
+    check(not third.facts_window.isVisible(), "⌘I / Ctrl+I toggles the Facts window")
+    third.facts_action.trigger()
     QApplication.processEvents()
-    check(dock3.is_collapsed() and dock3.height() <= 56,
-          "clicking the open tab's button again collapses the dock to its line")
-    check(not third.sidebar.isHidden() and not third.settings_dock.isHidden()
-          and third.settings_dock.is_collapsed() and third.settings_dock.height() <= 56,
-          "View > Reset Layout restores both docks (the bottom one as its ~48 px summary line)")
-    window.sidebar.show()
-    for w in (other, third):
-        w.close()
+    check(third.facts_window.size() == size and third.facts_window.pos() == pos,
+          "reopened, the Facts window comes back at the size and position it had")
+    third.close()
+    fourth = sandbox_module.SandboxWindow(layout_settings=QSettings(layout_ini, QSettings.Format.IniFormat))
+    fourth.show()
+    QApplication.processEvents()
+    fourth.facts_window.open()
+    QApplication.processEvents()
+    check(fourth.facts_window.size() == size,
+          "...in the next session too (pop-out geometry is saved with the layout)")
+    check(not fourth.facts_panel.tables_expanded() and fourth.facts_panel.tables.isHidden()
+          and fourth.facts_panel._found_group.isHidden(),
+          "Facts opens on the summary: no Found section yet, the tables collapsed")
+    fourth.reset_layout()
+    check(not fourth.facts_window.isVisible() and fourth.plane_labels_action.isChecked(),
+          "View ▸ Reset Layout closes the pop-outs and turns the plane labels back on")
+    fourth.close()
+
     window.resize(1100, 720)
-    QApplication.processEvents()
-    check(window.sidebar.is_collapsed(), "below 1250 px wide the sidebar collapses to its tab strip")
-    window.sidebar.set_collapsed(True)
-    window.settings_dock.set_collapsed(False)
-    window.resize(1100, 720)
-    QApplication.processEvents()
-    strip = window.orbit_panel
-    strip_bottom = strip.mapTo(window, strip.rect().bottomLeft()).y()
-    check(strip.isVisible() and strip_bottom < window.settings_dock.geometry().top()
-          and strip_bottom < window.statusBar().geometry().top(),
-          "at the minimum window size, with the dock expanded, the orbit strip stays above "
-          "the dock and the window's bottom edge")
-    window.settings_dock.set_collapsed(True)
-    window.sidebar.set_collapsed(False)
-    window.resize(1120, 720)
-    QApplication.processEvents()
-    check(not window.sidebar.is_collapsed(), "expanding it by hand while narrow sticks")
-    window.resize(1389, 868)
     QApplication.processEvents()
     check(window.minimumSize().width() == 1100 and window.minimumSize().height() == 720,
           "the minimum window size is 1100 x 720")
+    check(window.image_view.width() > 0.4 * window.width()
+          and window.image_view2.width() > 0.4 * window.width(),
+          "at the minimum size each plane still gets over 40% of the window's width")
+    window.resize(1389, 868)
+    QApplication.processEvents()
 
-    # ---- Info tab: generated, last, and extended by module panels --------------------
-    print("\nInfo tab:")
-    check(window.sidebar.tab_text(2) == "Info",
-          "Info is the sidebar's third tab, after Facts and Library (artboard D)")
-    check(window.info_panel.isReadOnly(), "the Info tab is read-only")
+    # ---- Info: generated, and extended by module panels --------------------------------
+    print("\nInfo (Window ▸ Info):")
+    check(window.info_window.panel is window.info_panel
+          and window.info_action in window.window_menu.actions()
+          and window.controls_help_action in window.help_menu.actions(),
+          "Info is Window ▸ Info, in its own window (also Help ▸ Controls & Shortcuts)")
+    check([a.text() for a in window.window_menu.actions()] == ["Facts", "Library", "Info"]
+          and window.library_action not in window.map_menu.actions()
+          and window.facts_action not in window.view_menu.actions(),
+          "Window ▸ Facts, Library, Info -- the pop-out windows; no sidebar, no Library in Map")
+    check(window.info_panel.isReadOnly(), "Info is read-only")
     info_text = window.info_panel.toPlainText()
     check(all(c.action in info_text for c in reg.CONTROLS),
-          "the Info tab shows every registry entry")
+          "Info shows every registry entry")
 
     class _PanelWithControls(QLabel):
         controls = (reg.ControlEntry("demo.wheel", reg.PANELS, "Demo: zoom the demo view",
                                      "Demo tab", reg.MouseBinding("wheel")),)
-    tabs_before = len(window.tab_actions)
     window.add_panel(_PanelWithControls("demo"), "Demo")
     check("Demo: zoom the demo view" in window.info_panel.toPlainText() and
           "Demo tab" in window.info_panel.toPlainText(),
-          "a panel's own `controls` entries are added to the Info tab by add_panel")
-    check(len(window.tab_actions) == min(len(window.go_to_destinations()), 9) and
-          len(window.tab_actions) >= min(tabs_before + 1, 9),
-          "add_panel renumbers the Go to Tab shortcuts")
+          "a panel's own `controls` entries are added to Info by add_panel")
 
     # Closes the window, which drains the thread pool (see
     # SandboxWindow.closeEvent) -- required here because the "superseded

@@ -7,6 +7,9 @@ app/ nor cdx/ ever imports a module (see ARCHITECTURE.md). Running
 
     PYTHONPATH=cdx/build python phoenix.py
 
+Which modules are attached is decided by app/features.py: the Approximation
+workspace is off for 1.0 (APPROXIMATION_ENABLED = False), so none is.
+
 A module whose compiled kernel has not been built is skipped with a message
 on stderr, rather than stopping the app from starting: build it with
 
@@ -19,8 +22,15 @@ from __future__ import annotations
 import sys
 
 
-def _module_panels():
+def _module_panels(approximation_enabled: bool | None = None):
+    """The research-module panel factories to attach. `approximation_enabled`
+    defaults to app.features.APPROXIMATION_ENABLED (tests pass it)."""
+    from app import features
+    if approximation_enabled is None:
+        approximation_enabled = features.APPROXIMATION_ENABLED
     factories = []
+    if not approximation_enabled:
+        return factories
     try:
         from modules.approximation.panel import make_panel as approximation_panel
         factories.append(approximation_panel)

@@ -80,6 +80,12 @@ def main() -> None:
     check("dark" in theme.THEMES and theme.THEMES["dark"] is theme.DARK,
           "themes are a name -> token-set table (room for a light theme)")
 
+    print("\napp icon:")
+    icon = theme.app_icon()
+    sizes = {(s.width(), s.height()) for s in icon.availableSizes()}
+    check(not icon.isNull() and {(32, 32), (256, 256)} <= sizes,
+          f"the window icon loads from the committed icon file, at every size ({sorted(sizes)})")
+
     print("\nfonts:")
     loaded = theme.load_fonts()
     for family in (theme.FONT_UI, theme.FONT_HEADING, theme.FONT_MONO, theme.FONT_MATH):
@@ -123,6 +129,19 @@ def main() -> None:
     check(edit.property("invalid") is True, "set_invalid marks a field")
     theme.set_invalid(edit, False)
     check(edit.property("invalid") is False, "and clears it")
+
+    print("\nsharp corners everywhere:")
+    radii = re.findall(r"border-radius:\s*([^;}]+)", theme.stylesheet())
+    check(radii and all(r.strip() in ("0", "0px") for r in radii),
+          f"every border-radius in the style sheet is 0 ({len(radii)} rules)")
+    rounded = [f"{path.relative_to(REPO)}:{n}" for path in ui_sources()
+               for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+               if "drawRoundedRect" in line or "addRoundedRect" in line
+               or re.search(r"border-radius:\s*[1-9]", line)]
+    check(not rounded, "no rounded rectangles are painted or styled anywhere else"
+          + (f": {rounded}" if rounded else ""))
+    check(theme.pill_radius() == 0 and theme.RADIUS_CONTROL == 0 and theme.RADIUS_FRAME == 0,
+          "the radius tokens are 0")
 
     print("\nno colors outside app/theme.py:")
     offenders = []

@@ -8,7 +8,9 @@ what people recognise), and TeX-like boxes painted with QPainter. No
 matplotlib, sympy or MathJax.
 
 PARSER PARITY. The parser mirrors cdx character for character: the same
-whitespace, strtod-style numbers ("2i" shorthand, hex, exponents), integer-
+whitespace, strtod-style numbers ("2i" shorthand, hex, exponents),
+implicit multiplication (juxtaposition, and how a run of letters splits
+into names: "cz" is c*z, "abz" a*b*z unless ab is declared), integer-
 literal exponents, unary minus binding TIGHTER than ^ (so "-z^2" means
 (-z)^2 and is displayed that way -- the preview's job is to show what cdx
 computes), identifier rules ('_' only inside a special-polynomial name), the
@@ -97,6 +99,9 @@ class Bin:
     op: str
     l: object
     r: object
+    # A product written by juxtaposition ("cz", "2(z+1)"): displayed the
+    # same, but implicit_reading() spells it out. Not part of equality.
+    implicit: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -200,18 +205,49 @@ def _resolve(name: str, nargs: int) -> tuple[str, int] | str:
     return (family, symbols)
 
 
+def _function_name(name: str) -> bool:
+    return name == "d" or name in SPECIAL_NAMES or name in _TRANSCENDENTAL
+
+
 class _Parser:
     """Pratt parser over characters (cdx scans characters too, so this keeps
     positions and whitespace handling identical). Binding powers: + - 10,
-    * / 20; '^' is not an infix operator here but part of the operand rule
-    (factor := unary ('^' int)?), applied at most once -- exactly cdx's
-    grammar, which is what makes "-z^2" (-z)^2 and "z^2^3" an error."""
+    * / and juxtaposition 20; '^' is not an infix operator here but part of
+    the operand rule (factor := unary ('^' int)?), applied at most once --
+    exactly cdx's grammar, which is what makes "-z^2" (-z)^2 and "z^2^3" an
+    error.
+
+    IMPLICIT MULTIPLICATION, as cdx (rational_parser.hpp): a factor followed
+    by a letter or '(' is a product (Bin "*"); a run of letters splits into
+    names, longest match first -- a function name as the run's last name
+    before '(', a word (WORDS, or a `declared` parameter name), else one
+    letter -- and a word whose letters are all in use as single letters is
+    refused as ambiguous."""
 
     _LBP = {"+": 10, "-": 10, "*": 20, "/": 20}
 
-    def __init__(self, src: str):
+    def __init__(self, src: str, declared=()):
         self.s = src
         self.pos = 0
+        self.words = set(WORDS)
+        self.in_use = {"z", "i", "j"}
+        for d in declared:
+            if len(d) == 1 and _is_alpha(d):
+                self.in_use.add(d)
+            elif d and all(_is_alpha(ch) for ch in d):
+                self.words.add(d)
+        k = 0
+        while k < len(src):
+            if not _is_alpha(src[k]):
+                k += 1
+                continue
+            e = k
+            while e < len(src) and (_is_alpha(src[e]) or _is_digit(src[e]) or src[e] == "_"):
+                e += 1
+            if e - k == 1:
+                self.in_use.add(src[k])
+            k = e
+        self.pending: dict[int, int] = {}
 
     def skip(self) -> None:
         while self.pos < len(self.s) and self.s[self.pos] in _WS:
@@ -244,11 +280,44 @@ class _Parser:
             left = Pow(left, self.int_exponent())
         while True:
             c = self.peek()
+            if c and (_is_alpha(c) or c == "("):   # juxtaposition: "2z", "a(z+1)"
+                if 20 <= rbp:
+                    return left
+                left = Bin("*", left, self.expression(20), implicit=True)
+                continue
             lbp = self._LBP.get(c)
             if lbp is None or lbp <= rbp:
                 return left
             self.pos += 1
             left = Bin(c, left, self.expression(lbp))
+
+    def split_run(self, s: int, e: int) -> None:
+        after = e
+        while after < len(self.s) and self.s[after] in _WS:
+            after += 1
+        call_follows = after < len(self.s) and self.s[after] == "("
+        names: list[tuple[int, int, bool]] = []
+        p = s
+        while p < e:
+            best, word = 1, False
+            for w in self.words:
+                if len(w) > best and p + len(w) <= e and self.s.startswith(w, p):
+                    best, word = len(w), True
+            if call_follows and e - p > best and _function_name(self.s[p:e]):
+                best, word = e - p, False
+            names.append((p, p + best, word))
+            p += best
+        for k, (a, b, word) in enumerate(names):
+            if not word or not all(ch in self.in_use for ch in self.s[a:b]):
+                continue
+            parts = [self.s[x:y] for x, y, _ in names]
+            whole = "*".join(parts)
+            split = "*".join("*".join(self.s[a:b]) if m == k else part for m, part in enumerate(parts))
+            self.pos = s
+            self.fail(f"'{self.s[s:e]}' is ambiguous: it reads as {whole} (a parameter named "
+                      f"'{self.s[a:b]}') or as {split} -- write the one you mean with '*'")
+        for a, b, _ in names:
+            self.pending[a] = b
 
     def int_exponent(self) -> int:
         self.skip()
@@ -303,9 +372,16 @@ class _Parser:
             return Num(m.group())
         if _is_alpha(c):
             start = self.pos
-            while self.pos < len(self.s) and (_is_alpha(self.s[self.pos]) or _is_digit(self.s[self.pos])
-                                              or self.s[self.pos] == "_"):
-                self.pos += 1
+            if start not in self.pending:
+                end = start
+                while end < len(self.s) and (_is_alpha(self.s[end]) or _is_digit(self.s[end])
+                                             or self.s[end] == "_"):
+                    end += 1
+                if all(_is_alpha(ch) for ch in self.s[start:end]):
+                    self.split_run(start, end)
+                else:
+                    self.pending[start] = end
+            self.pos = self.pending.pop(start)
             ident = self.s[start:self.pos]
             if ident == "z":
                 return Var("z")
@@ -321,7 +397,7 @@ class _Parser:
                     return self.special(ident)
                 if ident in _TRANSCENDENTAL:
                     self.fail(f"transcendental function '{ident}' is not supported")
-                self.fail(f"unknown function '{ident}'")
+                # Otherwise a product: "a(z+1)" (the juxtaposition in expression()).
             if "_" in ident:
                 self.pos = start + ident.index("_")
                 self.fail("unexpected character '_'")
@@ -364,30 +440,43 @@ class _Parser:
         return Call(name, family, n, tuple(args[:nsym]), args[-1])
 
 
-def parse_display(text: str):
+def parse_display(text: str, declared=()):
     """The display AST of `text` (Python parser only; raises
-    DisplayParseError). See the module docstring for what it can't see."""
-    return _Parser(text).parse()
+    DisplayParseError). See the module docstring for what it can't see.
+    `declared`: parameter names already known, as cdx's ParseOptions."""
+    return _Parser(text, declared).parse()
 
 
-def cdx_error(text: str) -> str | None:
+def cdx_error(text: str, declared=()) -> str | None:
     """cdx's own verdict on `text`: None if it parses, else its message."""
     import cdx
     try:
-        cdx.parse_rational_parameters(text)
+        cdx.parse_rational_parameters(text, list(declared))
     except ValueError as e:
         return str(e)
     return None
 
 
-def typeset_source(text: str):
+def typeset_source(text: str, declared=()):
     """The display AST for `text` when cdx accepts it, else raises
     DisplayParseError carrying cdx's message -- the gate every display path
     uses (cdx is authoritative)."""
-    err = cdx_error(text)
+    err = cdx_error(text, declared)
     if err is not None:
         raise DisplayParseError(err.rsplit(" (at character", 1)[0], 0)
-    return parse_display(text)
+    return parse_display(text, declared)
+
+
+def map_parameter_names(m) -> list[str]:
+    """The parameter names a map was built with (its active and fixed
+    parameters) -- what its own source must be read with, so a saved
+    multi-letter parameter ("ab") stays one name. [] for a term-based map."""
+    if m is None or not m.is_pq_backed():
+        return []
+    names = list(m.pq_fixed_params)
+    if m.pq_active_param:
+        names.append(m.pq_active_param)
+    return names
 
 
 # =================================================================================================
@@ -406,6 +495,9 @@ GREEK = {
     "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
     "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
 }
+# The words a run of letters keeps whole (cdx.implicit_word_names(); checked
+# equal by app/test_mathdisplay.py).
+WORDS = frozenset(GREEK)
 _NAME_RE = re.compile(r"([A-Za-z]+?)([0-9]*)")
 
 
@@ -432,8 +524,30 @@ def _num_text(text: str) -> str:
     return text
 
 
-def plain_text(node) -> str:
-    """A linear Unicode rendering (H₅(z), L₄^(a)(z), z², 2(a − 1)z)."""
+def uses_implicit_multiplication(node) -> bool:
+    """True if `node` has a product written by juxtaposition."""
+    if isinstance(node, Bin):
+        return node.implicit or uses_implicit_multiplication(node.l) or uses_implicit_multiplication(node.r)
+    for attr in ("x", "base"):
+        if hasattr(node, attr) and uses_implicit_multiplication(getattr(node, attr)):
+            return True
+    if isinstance(node, Call):
+        return any(uses_implicit_multiplication(p) for p in node.params)
+    return False
+
+
+def implicit_reading(node) -> str | None:
+    """How a formula that uses implicit multiplication was read, every
+    product spelled out with "·" ("cz^3 + 1" -> "c·z³ + 1"); None when it
+    uses none (the editor then shows nothing)."""
+    if not uses_implicit_multiplication(node):
+        return None
+    return plain_text(node, dots=True)
+
+
+def plain_text(node, dots: bool = False) -> str:
+    """A linear Unicode rendering (H₅(z), L₄^(a)(z), z², 2(a − 1)z).
+    `dots`: every product gets a "·" (implicit_reading)."""
     def go(n) -> str:
         if isinstance(n, Num):
             return _num_text(n.text)
@@ -459,8 +573,9 @@ def plain_text(node) -> str:
             if n.op in "+-":
                 return f"{go(n.l)} {'+' if n.op == '+' else MINUS} {r}"
             if n.op == "*":
-                dot = "·" if (not isinstance(n.r, (Neg, Pos)) and _starts_with_digit(n.r)) else ""
-                return go(n.l) + dot + r
+                dot = "·" if dots or (not isinstance(n.r, (Neg, Pos)) and _starts_with_digit(n.r)) else ""
+                left = f"({go(n.l)})" if isinstance(n.l, Bin) and n.l.op == "/" else go(n.l)
+                return left + dot + r
             def side(m):
                 return go(m) if _is_inline_atom(m) else f"({go(m)})"
             return f"{side(n.l)}/{side(n.r)}"
@@ -961,7 +1076,10 @@ class _Builder:
                 op = Glyph("+" if n.op == "+" else MINUS, px)
                 return Row([l, self.thin(px), op, self.thin(px), r])
             if n.op == "*":
-                l = self._build(n.l, px, fd)
+                # Inline, a quotient on the left is bracketed: "(1/2)z", not
+                # "1/2z", which reads as 1/(2z).
+                quotient = isinstance(n.l, Bin) and n.l.op == "/"
+                l = self._wrap(n.l, px, fd) if st.inline_frac and quotient else self._build(n.l, px, fd)
                 signed = isinstance(n.r, (Neg, Pos))
                 r = self._wrap(n.r, px, fd) if signed else self._build(n.r, px, fd)
                 parts = [l]
@@ -1226,6 +1344,7 @@ class FormulaView(QWidget):
         self._source = ""
         self._node = None
         self._greyed = False
+        self._declared: tuple[str, ...] = ()
         self._empty_text = ""
         self._cache_key = None
         self._cache: Compact | None = None
@@ -1244,14 +1363,23 @@ class FormulaView(QWidget):
             self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     # ---- state ------------------------------------------------------------------
-    def set_source(self, text: str) -> bool:
+    def set_declared(self, names) -> None:
+        """Parameter names the source is read with (map_parameter_names):
+        kept for later set_source calls, such as LivePreview's."""
+        self._declared = tuple(names)
+
+    def set_source(self, text: str, declared=None) -> bool:
+        """`declared`: as set_declared, for this and later calls (None:
+        keep the current ones)."""
+        if declared is not None:
+            self._declared = tuple(declared)
         self._tooltip_source = None
         if not text.strip():
             self._source, self._node, self._greyed = text, None, False
             self._changed()
             return True
         try:
-            node = typeset_source(text)
+            node = typeset_source(text, self._declared)
         except DisplayParseError:
             self._greyed = self._node is not None
             self._changed()

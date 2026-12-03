@@ -34,19 +34,15 @@ RationalMap.from_expression's own doc comment for exactly what "active"
 and "fixed" mean. Rebuilt whenever the parsed parameter list changes,
 preserving already-entered values for names that persist across the edit.
 
-RETAINED: direct pole/zero addition (cdx.RationalMap.add_pole_at/
-add_zero_at -- forward root->factor on the current P/Q, NOT a search for a
-location with some prescribed dynamical property, which is a separate,
-out-of-scope inverse problem -- see their own doc comments).
+REMOVED in 1.0: Add pole / Add zero (redundant with Build ▸ From zeros &
+poles…, which places zeros and poles with their multiplicities).
 
-VALIDATION PATTERN. Every mutating action (_apply, _add_pole, _add_zero,
-undo/redo's own snapshot restore) goes through the SAME "try, catch
+VALIDATION PATTERN. Every mutating action (_apply, undo/redo's own
+snapshot restore) goes through the SAME "try, catch
 ValueError, show it in the error label, leave session.map untouched"
 shape app.term_editor_panel's own _try_mutate established -- kept as
 inline try/excepts here rather than reintroducing that exact helper,
-since (unlike the old panel) not every mutating action here shares one
-signature (_apply needs the formula text AND the parameter selections;
-_add_pole/_add_zero need a single complex location).
+since _apply needs the formula text AND the parameter selections.
 
 UNDO/REDO. Same whole-map serialize()/deserialize() snapshot mechanism as
 the old panel -- RationalMap's round trip already covers BOTH
@@ -66,7 +62,8 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QButtonGroup, QComboBox, QGr
 import cdx
 from app import controls, forms, theme
 from app.complex_field import ComplexField
-from app.mathdisplay import FormulaView, LivePreview
+from app.mathdisplay import (DisplayParseError, FormulaView, LivePreview, implicit_reading,
+                             map_parameter_names, parse_display)
 from app.widgets import Segment, SegmentedControl
 
 PREVIEW_PX = 18         # the live preview's base size (full-size typesetting)
@@ -84,6 +81,9 @@ class EquationPanel(QWidget):
         self._redo_stack: list[str] = []
         self._current_params: list[str] = []
         self._param_fields: dict[str, ComplexField] = {}
+        # Called whenever the parameter table is rebuilt (which parameter is
+        # active may have changed): SandboxWindow relabels the header's `a =`.
+        self.on_param_table_changed: Callable[[], None] | None = None
 
         self._build_ui()
         self._refresh_all()
@@ -109,6 +109,15 @@ class EquationPanel(QWidget):
         # Return applies (the field validates live; Return commits).
         self._formula_edit.returnPressed.connect(self._apply)
         eq_row.addWidget(self._formula_edit, 1)
+        # When the formula uses implicit multiplication, how it was read,
+        # greyed, beside it ("c·z³ + 1" for "cz^3 + 1").
+        self._reading_label = QLabel("")
+        self._reading_label.setProperty("role", "caption")
+        self._reading_label.setProperty("mono", True)
+        self._reading_label.setAccessibleName("How the formula was read")
+        self._reading_label.setToolTip("Implicit multiplication: how the formula was read")
+        self._reading_label.hide()
+        eq_row.addWidget(self._reading_label)
         # Build ▾: maps from classical polynomials (app/build_popover.py).
         self._build_button = QPushButton("Build ▾")
         self._build_button.setToolTip("Build a map: from a classical polynomial (Newton, Halley, ... "
@@ -144,6 +153,7 @@ class EquationPanel(QWidget):
         # SandboxWindow keeps the dock at least that tall (see
         # minimum_height_with_preview).
         self._preview = FormulaView(compact=False, fit=True, px=PREVIEW_PX)
+        self._declared: list[str] = []   # the map's parameter names (see _refresh_all)
         self._preview.setAccessibleName("Formula preview")
         left.addWidget(self._preview)
         # The factored / partial-fraction display (app.forms), in the
@@ -205,21 +215,9 @@ class EquationPanel(QWidget):
         self._hint_label.setProperty("role", "caption")
         left.addWidget(self._hint_label)
 
-        # Add pole / Add zero: one compact row, plus Undo/Redo.
+        # Undo / Redo.
         pz_row = QHBoxLayout()
         pz_row.setSpacing(6)
-        self._pole_field = ComplexField("", 0j)
-        self._pole_field.setToolTip("Multiply the current map by a pole at this point")
-        add_pole_btn = QPushButton("Add pole")
-        add_pole_btn.setToolTip("Add a pole at the point on the left (forward root -> factor on P/Q)")
-        add_pole_btn.clicked.connect(self._add_pole)
-        self._zero_field = ComplexField("", 0j)
-        add_zero_btn = QPushButton("Add zero")
-        add_zero_btn.setToolTip("Add a zero at the point on the left")
-        add_zero_btn.clicked.connect(self._add_zero)
-        for w in (self._pole_field, add_pole_btn, self._zero_field, add_zero_btn):
-            pz_row.addWidget(w)
-        pz_row.addSpacing(12)
         self._undo_button = QPushButton("Undo")
         self._undo_button.clicked.connect(self._undo)
         self._redo_button = QPushButton("Redo")
@@ -330,6 +328,10 @@ class EquationPanel(QWidget):
         return self._save_family(name) is not None
 
     # ---- the form picker ---------------------------------------------------------------------
+    def focus_formula(self) -> None:
+        """The cursor goes to the formula field (opening the editor does this)."""
+        self._formula_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def form(self) -> str:
         return self._form
 
@@ -474,9 +476,15 @@ class EquationPanel(QWidget):
         """Applies any pending (debounced) preview update now."""
         self._live_preview.flush()
 
-    def set_active_field(self, field: QWidget) -> None:
+    def active_param_name(self) -> str:
+        """The parameter the parameter plane sweeps ('' when the map has none)."""
+        return self._active_combo.currentText() if self._current_params else ""
+
+    def set_active_field(self, field: QWidget | None) -> None:
         """The value field for the ACTIVE parameter -- the window's own `a`
-        field (kept in sync with clicks and nudges on the plane)."""
+        field (kept in sync with clicks and nudges on the plane). None: the
+        field lives elsewhere (the 1.0 header bar), and the table's row for
+        the active parameter says so."""
         self._active_field = field
         self._rebuild_param_table()
 
@@ -510,6 +518,8 @@ class EquationPanel(QWidget):
             add(none, 1, 0)
             if self._active_field is not None:
                 self._active_field.hide()
+            if self.on_param_table_changed is not None:
+                self.on_param_table_changed()
             return
         active = self._active_combo.currentText()
         for row, name in enumerate(self._current_params, start=1):
@@ -524,7 +534,7 @@ class EquationPanel(QWidget):
                     field.show()
                     self._param_grid.addWidget(field, row, 1)
                 else:
-                    field = QLabel("(set on the plane)")
+                    field = QLabel("(in the header bar)")
                     field.setProperty("role", "muted")
                     add(field, row, 1)
             else:
@@ -537,6 +547,8 @@ class EquationPanel(QWidget):
             self._plane_group.addButton(radio)
             add(radio, row, 2)
         self._param_grid.setColumnStretch(1, 1)
+        if self.on_param_table_changed is not None:
+            self.on_param_table_changed()
 
     # ---- external resync: session.map was replaced wholesale (e.g. a family load) ------
     def refresh_from_session(self) -> None:
@@ -555,7 +567,14 @@ class EquationPanel(QWidget):
         self._formula_edit.blockSignals(True)
         self._formula_edit.setText(self.session.map.to_formula())
         self._formula_edit.blockSignals(False)
+        # The map's own parameter names are declared for everything typed
+        # here: a multi-letter one ("ab") stays one name under implicit
+        # multiplication -- the same names from_expression declares when
+        # the edit is applied (active + fixed, from the parameter table).
+        self._declared = map_parameter_names(self.session.map)
+        self._preview.set_declared(self._declared)
         self._live_preview.set_now(self.session.map.to_formula())
+        self._show_reading(self.session.map.to_formula())
         theme.set_invalid(self._formula_edit, False)
 
         if self.session.map.is_pq_backed():
@@ -576,7 +595,7 @@ class EquationPanel(QWidget):
             # most one parameter -- from_expression's own auto-active rule
             # applies without needing a fixed-value entry for anything).
             try:
-                params = cdx.parse_rational_parameters(self.session.map.to_formula())
+                params = cdx.parse_rational_parameters(self.session.map.to_formula(), self._declared)
             except ValueError:
                 params = []
             active = params[0] if len(params) == 1 else ""
@@ -586,7 +605,8 @@ class EquationPanel(QWidget):
         self._rebuild_param_ui(active, fixed)
         self._error_label.setText("")
         try:
-            self._set_warnings(list(cdx.parse_rational_info(self.session.map.to_formula())["warnings"]))
+            self._set_warnings(list(cdx.parse_rational_info(self.session.map.to_formula(),
+                                                            self._declared)["warnings"]))
         except ValueError:
             self._set_warnings([])
         self._undo_button.setEnabled(bool(self._undo_stack))
@@ -630,6 +650,22 @@ class EquationPanel(QWidget):
         self._warning_label.setText("\n".join(f"Warning: {w}" for w in warnings))
         self._warning_label.setVisible(bool(warnings))
 
+    def _show_reading(self, text: str) -> None:
+        """'= c·z³ + 1' beside the field when `text` (which cdx accepted)
+        uses implicit multiplication; nothing otherwise."""
+        reading = None
+        if text.strip():
+            try:
+                reading = implicit_reading(parse_display(text, self._declared))
+            except DisplayParseError:
+                reading = None
+        self._reading_label.setText(f"= {reading}" if reading else "")
+        self._reading_label.setVisible(bool(reading))
+
+    def reading_text(self) -> str:
+        """The reading shown beside the field ("" when none)."""
+        return self._reading_label.text() if self._reading_label.isVisibleTo(self) else ""
+
     def warning_text(self) -> str:
         """The parser warnings currently shown (empty when none)."""
         return self._warning_label.text() if self._warning_label.isVisibleTo(self) else ""
@@ -637,13 +673,15 @@ class EquationPanel(QWidget):
     def _on_formula_text_changed(self, text: str) -> None:
         self._live_preview.text_changed(text)
         try:
-            info = cdx.parse_rational_info(text)
+            info = cdx.parse_rational_info(text, self._declared)
         except ValueError as e:
+            self._show_reading("")
             theme.set_invalid(self._formula_edit, True)
             self._error_label.setText(str(e))
             self._set_warnings([])
             return
         params = list(info["parameters"])
+        self._show_reading(text)
         self._set_warnings(list(info["warnings"]))
         theme.set_invalid(self._formula_edit, False)
         self._error_label.setText("")
@@ -682,29 +720,6 @@ class EquationPanel(QWidget):
     def _notify_edit(self) -> None:
         self._refresh_all()
         self._on_edit()
-
-    # ---- pole / zero addition -----------------------------------------------------------
-    def _add_pole(self) -> None:
-        snapshot = self.session.map.serialize()
-        try:
-            self.session.add_pq_pole(self._pole_field.value)
-        except (ValueError, RuntimeError) as e:
-            self._error_label.setText(str(e))
-            return
-        self._undo_stack.append(snapshot)
-        self._redo_stack.clear()
-        self._notify_edit()
-
-    def _add_zero(self) -> None:
-        snapshot = self.session.map.serialize()
-        try:
-            self.session.add_pq_zero(self._zero_field.value)
-        except (ValueError, RuntimeError) as e:
-            self._error_label.setText(str(e))
-            return
-        self._undo_stack.append(snapshot)
-        self._redo_stack.clear()
-        self._notify_edit()
 
     # ---- undo / redo -----------------------------------------------------------------------
     def _restore_snapshot(self, text: str) -> None:

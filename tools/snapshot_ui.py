@@ -3,11 +3,13 @@
 Builds the full app (with any research-module panels that are built)
 offscreen at 1389x868 (a 13" MacBook's usable screen) and 1100x720 (the
 minimum window size), waits for the renders to finish, and saves
-QWidget.grab() images of: both workspaces, each sidebar tab, each dock tab,
-Single view, and the collapsed sidebar; then (at the first size) the top
-bar's map chip with long typeset formulas (the Kim-type operator, and the
-Halley · Laguerre L4 preset), the Equation tab's live preview, and the
-Build popover -- alone, and open in the 1100x720 window. The offscreen
+QWidget.grab() images of: both workspaces, each pop-out window (Facts,
+Library, Controls & Shortcuts, Rendering settings, Coloring, Orbit) and the
+equation editor painted where they open, and Single view; then (at the
+first size) the header bar's map chip with long typeset formulas (the
+Kim-type operator, and the Halley · Laguerre L4 preset), the equation
+editor's live preview, and the Build popover -- alone, and open in the
+1100x720 window. The offscreen
 platform is given screens of exactly those sizes (SCREEN_LAYOUT), so popups
 are placed as on a real display.
 
@@ -132,21 +134,14 @@ def main() -> None:
         window.resize(w, h)
         window.show_workspace("explore")
         _settle(app, window)
-        if window.sidebar.is_collapsed():
-            grab(f"{tag}-explore-sidebar-collapsed")
-        default_dock = window.settings_dock.current_widget()
-        for i in range(window.sidebar.count()):
-            window.sidebar.reveal(window.sidebar.widget(i))
-            slug = window.sidebar.tab_text(i).lower().replace(" ", "-")
-            grab(f"{tag}-explore-sidebar-{slug}")
-        window.sidebar.reveal(window.library_panel)
-        for i in range(window.settings_dock.count()):
-            if not window.settings_dock.tab_bar.isTabVisible(i):
-                continue
-            window.settings_dock.reveal(window.settings_dock.widget(i))
-            slug = window.settings_dock.tab_text(i).lower().replace(" ", "-")
-            grab(f"{tag}-explore-dock-{slug}")
-        window.settings_dock.set_current_widget(default_dock)
+        grab(f"{tag}-explore")
+        for key, popout in window.popouts.items():
+            popout.open()
+            grab_with_popup(f"{tag}-explore-{key}", popout)
+            popout.hide()
+        window.edit_equation()
+        grab_with_popup(f"{tag}-explore-equation", window.equation_popover)
+        window.equation_popover.hide()
         window.coupled_view_action.setChecked(False)
         grab(f"{tag}-explore-single")
         window.coupled_view_action.setChecked(True)
@@ -172,15 +167,15 @@ def main() -> None:
         widget.grab().save(str(path))
         saved.append(path)
 
-    window.settings_dock.reveal(window.equation_panel)
+    window.edit_equation()
     window.equation_panel.apply_expression(kim)
     window.equation_panel.flush_preview()
     grab_widget(f"{tag}-chip-kim", window.top_bar)
-    grab(f"{tag}-equation-preview-kim")
+    grab_with_popup(f"{tag}-equation-preview-kim", window.equation_popover)
     window.library_panel.load_family("Halley · Laguerre L₄")
     window.equation_panel.flush_preview()
     grab_widget(f"{tag}-chip-halley-laguerre4", window.top_bar)
-    grab(f"{tag}-equation-preview-halley-laguerre4")
+    grab_with_popup(f"{tag}-equation-preview-halley-laguerre4", window.equation_popover)
     from app.family_builder import BuilderChoice
     pop = window.equation_panel.builder()
     pop.set_choice(BuilderChoice(poly="hermite", degree=5, map_kind="relaxed_newton"))
@@ -188,13 +183,12 @@ def main() -> None:
     grab_widget(f"{tag}-build-popover", pop)
     pop.hide()
 
-    # The Build popover open in the smallest window, from the bottom dock --
-    # where it used to fall off the screen.
+    # The Build popover open in the smallest window, from the equation editor.
     w, h = SIZES[-1]
     window.reset_layout()
     window.move(screen_origin(w, h))
     window.resize(w, h)
-    window.settings_dock.reveal(window.equation_panel)
+    window.edit_equation()
     _settle(app, window)
     window.equation_panel.open_builder()
     grab_with_popup(f"{w}x{h}-build-popover-open", pop)

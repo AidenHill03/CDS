@@ -43,7 +43,7 @@ class ColorSwatch(QPushButton):
     def set_color(self, color: str) -> None:
         self._color = color
         self.setStyleSheet(f"QPushButton {{ background: {color}; border: 1px solid "
-                           f"{theme.color('border_strong').name()}; border-radius: 4px; }}")
+                           f"{theme.color('border_strong').name()}; border-radius: 0; }}")
         self.setToolTip(color)
         self.setAccessibleName(f"Colour {color}")
 

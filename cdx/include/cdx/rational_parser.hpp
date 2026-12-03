@@ -25,16 +25,14 @@
 // unary-binds-tighter-than-power quirk -- see rational_parser.cpp for why
 // that is deliberately preserved rather than "fixed"):
 //     expr     := term (('+' | '-') term)*
-//     term     := factor (('*' | '/') factor)*
+//     term     := factor (('*' | '/' | <juxtaposition>) factor)*
 //     factor   := unary ('^' int_exponent)?          -- ^ is NOT right-
 //                                                        associative here
-//                                                        (there is nothing
-//                                                        to associate: the
-//                                                        exponent is a bare
-//                                                        integer literal,
-//                                                        never a sub-
-//                                                        expression -- see
-//                                                        int_exponent below)
+//                                                        (the exponent is a
+//                                                        bare integer
+//                                                        literal, never a
+//                                                        sub-expression --
+//                                                        see int_exponent)
 //     unary    := ('-' | '+')? atom
 //     atom     := number | 'i' | 'j' | 'z' | identifier | '(' expr ')'
 //               | 'd' '(' expr ')'                       -- derivative in z
@@ -51,11 +49,36 @@
 //                                                          time
 //
 // Numbers accept the same decimal/scientific forms as strtod (matching
-// Expr), and "<number>i"/"<number>j" is shorthand for <number>*i, the ONE
-// exception Expr itself makes to "no implicit multiplication" -- matched
-// here for consistency, and likewise the only exception.
+// Expr), and "<number>i"/"<number>j" is shorthand for <number>*i.
 //
-// PARAMETERS. Any identifier that is not exactly "z", "i", or "j" is a
+// IMPLICIT MULTIPLICATION (ParseOptions::implicit_multiplication, on by
+// default). A factor followed by a letter or '(' multiplies it, with
+// exactly the precedence of '*' -- so powers bind tighter: "2z^3" is
+// 2*z^3 (not (2z)^3), "cz^2" is c*z^2, "1/2z" is (1/2)*z. Accepted:
+// cz, 2z^3, 4a, 2(z+1), (z+1)(z-1), a(z+1), 3a z^2. A following digit is
+// NOT a juxtaposition ("z 2" is an error, as before).
+// A run of letters ("cz", "lambda", "abz") is split into names, longest
+// match first, left to right:
+//   1. a known function name (d, the special polynomials, the rejected
+//      transcendental names) -- only as the run's LAST name and only when
+//      '(' follows it: "zsin(z)" is z*sin(z), which is then rejected;
+//   2. a multi-letter WORD: the Greek letter names (implicit_word_names())
+//      and the caller's ParseOptions::declared parameter names;
+//   3. otherwise one letter.
+// An identifier followed by '(' is a call if it is a known function and
+// otherwise a product: "a(z+1)" is a*(z+1). A run containing a digit or
+// '_' is never split ("a1" and "hermite_e" are single names, as before).
+// AMBIGUITY: a multi-letter word whose letters are ALL also in use as
+// single-letter names -- z, i, j, a declared single letter, or a letter
+// standing alone elsewhere in the source -- can be read two ways ("abz"
+// with parameters ab, a and b: ab*z or a*b*z). That is refused, with an
+// error naming both readings, never guessed.
+// With implicit_multiplication off the parser is exactly the pre-1.0 one
+// (every identifier a single name, juxtaposition an error): used for the
+// old "pq" save-file line, which predates implicit multiplication.
+//
+// PARAMETERS. Any name (see IMPLICIT MULTIPLICATION for how a run of
+// letters splits into names) that is not exactly "z", "i", or "j" is a
 // parameter reference (this INCLUDES "a", "pi", "e" -- unlike Expr, which
 // treats "a"/"c"/"lambda" as its one hard-coded parameter and "pi"/"e" as
 // built-in constants; this parser has no built-in parameter or constant
@@ -85,13 +108,13 @@
 //   alpha/beta/lam may be numbers or polynomial expressions in the map's
 //   parameters (never z, never a division BY a parameter). The short
 //   aliases do not reserve their letters: a parameter named P, L, T, ...
-//   still works, because a parameter reference is never followed by '('.
+//   still works when it is not followed by '(' (P(z+1) is a call).
 //   Identifiers may contain '_' only as part of one of these names.
 //
-// ANY OTHER FUNCTION CALL IS REJECTED, always, with a message that
-// distinguishes a recognized transcendental name (out of scope: not a
-// rational map) from an unrecognized one (not a supported construct at
-// all) -- see rational_parser.cpp's KNOWN_TRANSCENDENTAL set.
+// A TRANSCENDENTAL CALL IS REJECTED, always, with a message saying it is
+// not a rational map (rational_parser.cpp's is_known_transcendental set).
+// Any other name followed by '(' is a product (implicit multiplication),
+// or, with implicit_multiplication off, rejected as an unknown function.
 //
 // NOT DONE HERE, ON PURPOSE: symbolic GCD cancellation of common P/Q
 // factors. A redundant common factor (e.g. from `(z-1)/(z-1) * f(z)`)
@@ -243,6 +266,23 @@ struct CanonicalRational {
 // Expr's own convention) on any invalid input: an unknown symbol, a
 // transcendental function call, malformed syntax, or a non-integer /
 // non-literal exponent. `out` is left in an unspecified state on failure.
-bool parse_rational(const std::string& source, CanonicalRational& out, std::string& error);
+struct ParseOptions {
+    // Parameter names the caller already knows (e.g. the map's parameter
+    // table): a multi-letter one is kept whole when a run of letters is
+    // split, and a single-letter one counts as "in use" for the ambiguity
+    // check. RationalMap::from_expression declares its active and fixed
+    // parameters.
+    std::vector<std::string> declared;
+    // false: the pre-1.0 grammar (no juxtaposition, no splitting).
+    bool implicit_multiplication = true;
+};
+
+bool parse_rational(const std::string& source, CanonicalRational& out, std::string& error,
+                    const ParseOptions& options = {});
+
+// The multi-letter words a run of letters keeps whole without being
+// declared: the Greek letter names (app/mathdisplay.py's GREEK table, which
+// app/test_mathdisplay.py checks against this list).
+const std::vector<std::string>& implicit_word_names();
 
 }  // namespace cdx

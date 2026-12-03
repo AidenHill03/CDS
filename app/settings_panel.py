@@ -48,7 +48,7 @@ FIELD_GROUPS = {
 # A one-line note shown under a field's widget.
 FIELD_NOTES = {
     "engine": "Auto: GPU float32 until float32 can no longer resolve a pixel, then GPU "
-              "float64 (when it beats the CPU here) or the CPU. The status bar says what ran.",
+              "float64 (when it beats the CPU here) or the CPU. The header bar says what ran.",
     "lyapunov_strategy": "Max/Min over the free critical orbits, or the one numbered by "
                          "the critical index (Parameter plane).",
     "lyapunov_metric": "Spherical: f# is finite at poles and ∞, and χ = −∞ on a "
@@ -57,7 +57,7 @@ FIELD_NOTES = {
                           "switch — a labelling convention, not dynamics.",
 }
 
-# The two dock tabs (UI redesign): which groups each shows.
+# The Rendering settings and Coloring windows: which groups each shows.
 RENDERING_GROUPS = {k: FIELD_GROUPS[k] for k in ("Rendering", "Parameter plane", "Lyapunov",
                                                   "Navigation", "Cache")}
 COLORING_GROUPS = {k: FIELD_GROUPS[k] for k in ("Coloring", "Green's function", "Lyapunov colours")}
