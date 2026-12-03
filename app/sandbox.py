@@ -54,6 +54,7 @@ from app.mathdisplay import map_parameter_names
 from app.about_dialog import AboutDialog
 from app.color import (color_basin, color_escape_time, color_parameter_basin,
                         color_parameter_period, color_scalar_field)
+from app import command_box
 from app import detection
 from app.complex_field import ComplexField
 from app.equation_panel import EquationPanel
@@ -3799,6 +3800,12 @@ class SandboxWindow(QMainWindow):
         self.param_field = ComplexField("", self.session.param, self)
         self.param_field.setAccessibleName("Value of the active parameter")
         self.param_field.committed.connect(self._on_param_field_committed)
+        # The same value in the equation editor's parameter table (the
+        # editor panel holds the value of a too); every set_value goes to
+        # both through _show_param_value.
+        self.editor_param_field = ComplexField("", self.session.param, self)
+        self.editor_param_field.setAccessibleName("Value of the active parameter (editor)")
+        self.editor_param_field.committed.connect(self._on_param_field_committed)
         self.z0_field = ComplexField("", complex(0, 0), self)
         self.z0_field.setAccessibleName("Orbit seed z0")
         self.z0_field.committed.connect(self._on_z0_field_committed)
@@ -3880,7 +3887,7 @@ class SandboxWindow(QMainWindow):
         self.equation_panel = EquationPanel(self.session, self._on_term_edited, self)
         self.equation_panel.set_save_family_handler(self.library_panel.save_as)
         # The active parameter's value is edited in the header bar.
-        self.equation_panel.set_active_field(None)
+        self.equation_panel.set_active_field(self.editor_param_field)
         self.equation_panel.on_param_table_changed = self._refresh_param_name
         # Rendering and Coloring apply live (debounced): one shared
         # pause-then-apply for both, and one coalesced re-render for whatever
@@ -3993,6 +4000,10 @@ class SandboxWindow(QMainWindow):
         self.redo_action = self.edit_menu.addAction("Redo")
         self.redo_action.setShortcuts(controls.key_sequences("app.redo"))
         self.redo_action.triggered.connect(lambda: self._route_undo(redo=True))
+        self.edit_menu.addSeparator()
+        # ⌘K: any menu command, a Library family, or a formula (app.command_box).
+        self.command_box, self.command_box_action = command_box.attach(self)
+        self.edit_menu.addAction(self.command_box_action)
 
         # ---- Map ----
         self.map_menu = self.menuBar().addMenu("Map")
@@ -4843,7 +4854,7 @@ class SandboxWindow(QMainWindow):
 
         self.coupled_view_action.setChecked(coupled)
         self._set_focused_pane(self.panes[min(focused_index, len(self.panes) - 1)])
-        self.param_field.set_value(self.session.param)
+        self._show_param_value(self.session.param)
 
         # Orbit reconstruction goes through the tracker's REAL seed()/step()
         # API, not a shortcut -- z and history regenerate through the exact
@@ -4959,6 +4970,11 @@ class SandboxWindow(QMainWindow):
             QMessageBox.critical(self, "Export Facts failed", str(exc))
 
     # ---- parameter a: field commit and parameter-plane click, kept in sync ------
+    def _show_param_value(self, a: complex) -> None:
+        """The value of a, in the header bar and in the equation editor."""
+        self.param_field.set_value(a)
+        self.editor_param_field.set_value(a)
+
     def _on_param_field_committed(self, a: complex) -> None:
         # A typed field commit never switches or targets any ONE pane --
         # session.param is shared, so it invalidates every DYNAMICAL pane
@@ -5016,7 +5032,7 @@ class SandboxWindow(QMainWindow):
             # always had: set a AND switch the one visible pane straight
             # to the dynamical (julia) plane.
             self.session.param = a
-            self.param_field.set_value(a)
+            self._show_param_value(a)
             self.facts_panel.refresh()
             self.equation_panel.schedule_form_refresh()
             self._refresh_header()
@@ -5079,7 +5095,7 @@ class SandboxWindow(QMainWindow):
         today's reset-to-default behavior, unchanged.
         """
         self.session.param = a
-        self.param_field.set_value(a)
+        self._show_param_value(a)
         self.facts_panel.refresh()
         self.equation_panel.schedule_form_refresh()
         self._refresh_header()

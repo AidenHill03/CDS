@@ -99,6 +99,9 @@ class Bin:
     op: str
     l: object
     r: object
+    # A product written by juxtaposition ("cz", "2(z+1)"): displayed the
+    # same, but implicit_reading() spells it out. Not part of equality.
+    implicit: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -280,7 +283,7 @@ class _Parser:
             if c and (_is_alpha(c) or c == "("):   # juxtaposition: "2z", "a(z+1)"
                 if 20 <= rbp:
                     return left
-                left = Bin("*", left, self.expression(20))
+                left = Bin("*", left, self.expression(20), implicit=True)
                 continue
             lbp = self._LBP.get(c)
             if lbp is None or lbp <= rbp:
@@ -521,8 +524,30 @@ def _num_text(text: str) -> str:
     return text
 
 
-def plain_text(node) -> str:
-    """A linear Unicode rendering (H₅(z), L₄^(a)(z), z², 2(a − 1)z)."""
+def uses_implicit_multiplication(node) -> bool:
+    """True if `node` has a product written by juxtaposition."""
+    if isinstance(node, Bin):
+        return node.implicit or uses_implicit_multiplication(node.l) or uses_implicit_multiplication(node.r)
+    for attr in ("x", "base"):
+        if hasattr(node, attr) and uses_implicit_multiplication(getattr(node, attr)):
+            return True
+    if isinstance(node, Call):
+        return any(uses_implicit_multiplication(p) for p in node.params)
+    return False
+
+
+def implicit_reading(node) -> str | None:
+    """How a formula that uses implicit multiplication was read, every
+    product spelled out with "·" ("cz^3 + 1" -> "c·z³ + 1"); None when it
+    uses none (the editor then shows nothing)."""
+    if not uses_implicit_multiplication(node):
+        return None
+    return plain_text(node, dots=True)
+
+
+def plain_text(node, dots: bool = False) -> str:
+    """A linear Unicode rendering (H₅(z), L₄^(a)(z), z², 2(a − 1)z).
+    `dots`: every product gets a "·" (implicit_reading)."""
     def go(n) -> str:
         if isinstance(n, Num):
             return _num_text(n.text)
@@ -548,7 +573,7 @@ def plain_text(node) -> str:
             if n.op in "+-":
                 return f"{go(n.l)} {'+' if n.op == '+' else MINUS} {r}"
             if n.op == "*":
-                dot = "·" if (not isinstance(n.r, (Neg, Pos)) and _starts_with_digit(n.r)) else ""
+                dot = "·" if dots or (not isinstance(n.r, (Neg, Pos)) and _starts_with_digit(n.r)) else ""
                 left = f"({go(n.l)})" if isinstance(n.l, Bin) and n.l.op == "/" else go(n.l)
                 return left + dot + r
             def side(m):

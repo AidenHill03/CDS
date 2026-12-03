@@ -62,7 +62,8 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QButtonGroup, QComboBox, QGr
 import cdx
 from app import controls, forms, theme
 from app.complex_field import ComplexField
-from app.mathdisplay import FormulaView, LivePreview, map_parameter_names
+from app.mathdisplay import (DisplayParseError, FormulaView, LivePreview, implicit_reading,
+                             map_parameter_names, parse_display)
 from app.widgets import Segment, SegmentedControl
 
 PREVIEW_PX = 18         # the live preview's base size (full-size typesetting)
@@ -108,6 +109,15 @@ class EquationPanel(QWidget):
         # Return applies (the field validates live; Return commits).
         self._formula_edit.returnPressed.connect(self._apply)
         eq_row.addWidget(self._formula_edit, 1)
+        # When the formula uses implicit multiplication, how it was read,
+        # greyed, beside it ("c·z³ + 1" for "cz^3 + 1").
+        self._reading_label = QLabel("")
+        self._reading_label.setProperty("role", "caption")
+        self._reading_label.setProperty("mono", True)
+        self._reading_label.setAccessibleName("How the formula was read")
+        self._reading_label.setToolTip("Implicit multiplication: how the formula was read")
+        self._reading_label.hide()
+        eq_row.addWidget(self._reading_label)
         # Build ▾: maps from classical polynomials (app/build_popover.py).
         self._build_button = QPushButton("Build ▾")
         self._build_button.setToolTip("Build a map: from a classical polynomial (Newton, Halley, ... "
@@ -564,6 +574,7 @@ class EquationPanel(QWidget):
         self._declared = map_parameter_names(self.session.map)
         self._preview.set_declared(self._declared)
         self._live_preview.set_now(self.session.map.to_formula())
+        self._show_reading(self.session.map.to_formula())
         theme.set_invalid(self._formula_edit, False)
 
         if self.session.map.is_pq_backed():
@@ -639,6 +650,22 @@ class EquationPanel(QWidget):
         self._warning_label.setText("\n".join(f"Warning: {w}" for w in warnings))
         self._warning_label.setVisible(bool(warnings))
 
+    def _show_reading(self, text: str) -> None:
+        """'= c·z³ + 1' beside the field when `text` (which cdx accepted)
+        uses implicit multiplication; nothing otherwise."""
+        reading = None
+        if text.strip():
+            try:
+                reading = implicit_reading(parse_display(text, self._declared))
+            except DisplayParseError:
+                reading = None
+        self._reading_label.setText(f"= {reading}" if reading else "")
+        self._reading_label.setVisible(bool(reading))
+
+    def reading_text(self) -> str:
+        """The reading shown beside the field ("" when none)."""
+        return self._reading_label.text() if self._reading_label.isVisibleTo(self) else ""
+
     def warning_text(self) -> str:
         """The parser warnings currently shown (empty when none)."""
         return self._warning_label.text() if self._warning_label.isVisibleTo(self) else ""
@@ -648,11 +675,13 @@ class EquationPanel(QWidget):
         try:
             info = cdx.parse_rational_info(text, self._declared)
         except ValueError as e:
+            self._show_reading("")
             theme.set_invalid(self._formula_edit, True)
             self._error_label.setText(str(e))
             self._set_warnings([])
             return
         params = list(info["parameters"])
+        self._show_reading(text)
         self._set_warnings(list(info["warnings"]))
         theme.set_invalid(self._formula_edit, False)
         self._error_label.setText("")

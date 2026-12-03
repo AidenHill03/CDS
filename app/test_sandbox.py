@@ -3233,6 +3233,8 @@ def main() -> None:
                                                   sandbox_module.VIEW_DYNAMICAL_MODES, window.pane2,
                                                   "parameter"),
         "app.edit_equation": agree_edit_equation,
+        "app.command_box": lambda: agree_window(window.command_box_action, window.command_box,
+                                                "app.command_box"),
         "app.facts": lambda: agree_window(window.facts_action, window.facts_window, "app.facts"),
         "app.library": lambda: agree_window(window.library_action, window.library_window,
                                             "app.library"),
@@ -3530,6 +3532,13 @@ def main() -> None:
           and window.param_field.isVisibleTo(window.top_bar)
           and window.top_bar.param_name_label.text() == "a =",
           "the active parameter's value field is in the header bar (a =), edited in place")
+    check(eq.isAncestorOf(window.editor_param_field) and window.editor_param_field.isVisibleTo(eq)
+          and window.editor_param_field.value == window.param_field.value,
+          "the editor panel holds the value of a too (its parameter table's active row)")
+    window.editor_param_field._line_edit.setText("0.3-0.1i")
+    window.editor_param_field._on_editing_finished()
+    check(window.session.param == complex(0.3, -0.1) and window.param_field.value == complex(0.3, -0.1),
+          "typing a in the editor sets it, and the header bar's field follows")
     radios = eq._plane_group.buttons()
     check(len(radios) == 1 and radios[0].isChecked() and radios[0].property("paramName") == "a",
           "one row per parameter, with its 'on plane' radio checked for the active one")
@@ -3547,8 +3556,9 @@ def main() -> None:
     window.image_view.mousePressEvent(_FakeMouseEvent(target))
     window.image_view.mouseReleaseEvent(_FakeMouseEvent(target))
     check(abs(window.param_field.value - window.session.param) < 1e-12
+          and window.editor_param_field.value == window.param_field.value
           and abs(window.session.param - complex(-0.5, 0.25)) < 0.05,
-          "clicking the parameter plane updates the field")
+          "clicking the parameter plane updates the field (header bar and editor)")
     before = window.session.param
     window.image_view._held_arrows = {1 + 0j}
     window.image_view._do_nudge()

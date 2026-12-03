@@ -225,6 +225,10 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  KeyBinding(sequences=("Shift+Ctrl+E",))),
     ControlEntry("app.edit_equation", SHORTCUTS, "Edit equation… (the equation editor)", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+E",))),
+    ControlEntry("app.command_box", SHORTCUTS,
+                 "Command box (Edit ▸ Command…): run any menu command, load a Library family, "
+                 "or type a formula f(z) -- fuzzy matched, Enter runs", ANYWHERE,
+                 KeyBinding(sequences=("Ctrl+K",))),
     ControlEntry("app.facts", SHORTCUTS, "Window ▸ Facts (this map at this a)", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+I",))),
     ControlEntry("app.library", SHORTCUTS, "Window ▸ Library", ANYWHERE,

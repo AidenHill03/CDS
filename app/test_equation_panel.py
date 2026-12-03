@@ -213,8 +213,15 @@ def main() -> None:
     z, a = 0.3 + 0.4j, -0.2 + 0.1j
     check(abs(session5.map.eval(z, a) - (3 * a * z * z + 2 * (z + 1))) < 1e-12,
           "Apply builds 3*a*z^2 + 2*(z+1)")
+    check(panel5.reading_text() == "= 3·a·z² + 2·(z + 1)",
+          f"the reading is shown greyed beside the formula: {panel5.reading_text()!r}")
     panel5._formula_edit.setText("cz^2")
-    check(panel5._current_params == ["c"], "'cz^2' is c times z^2 (parameter c)")
+    check(panel5._current_params == ["c"] and panel5.reading_text() == "= c·z²",
+          "'cz^2' is c times z^2 (parameter c), and says so")
+    panel5._formula_edit.setText("c*z^2")
+    check(panel5.reading_text() == "", "no implicit multiplication: no reading")
+    panel5._formula_edit.setText("cz^2 +")
+    check(panel5.reading_text() == "", "...nor while the formula does not parse")
 
     # A map whose parameter is named "ab" (an old save, or typed as ab*z):
     # its own parameter names are declared in the editor, so "ab" stays one
