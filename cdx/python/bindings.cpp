@@ -958,6 +958,50 @@ PYBIND11_MODULE(cdx, m) {
              "interruptible from another thread; on cancellation the (partial) "
              "result should be discarded, not displayed.")
 
+        .def("set_pixel_mask",
+             [](Renderer& r, py::object mask) {
+                 if (mask.is_none()) { r.set_pixel_mask(nullptr); return; }
+                 auto arr = mask.cast<py::array_t<std::uint8_t, py::array::c_style>>();
+                 const int res = r.viewport().resolution;
+                 if (arr.ndim() != 2 || arr.shape(0) != res || arr.shape(1) != res)
+                     throw std::invalid_argument("mask must be a C-contiguous (resolution, resolution) uint8 array");
+                 r.set_pixel_mask(arr.data());
+             },
+             py::arg("mask"), py::keep_alive<1, 2>(),
+             "Fix-up passes (app/gpu): compute only pixels where mask != 0 "
+             "(row 0 at the bottom); the rest stay at each mode's empty value. "
+             "Each computed pixel equals a full render's. None clears it. The "
+             "renderer keeps the array alive.")
+        .def("escape_time_plan",
+             [](const Renderer& r, bool parameter_plane, ParameterStrategy strategy,
+                int critical_index) {
+                 const EscapeTimePlan p = r.escape_time_plan(parameter_plane, strategy, critical_index);
+                 py::dict d;
+                 d["ok"] = p.ok;
+                 d["reason"] = p.reason;
+                 d["degree"] = p.degree;
+                 d["r_user"] = p.r_user;
+                 d["coeffs"] = p.coeffs;
+                 d["R2"] = p.R2;
+                 d["offset"] = p.offset;
+                 d["log_lead"] = p.log_lead;
+                 d["z_terms"] = p.z_terms;
+                 d["a_terms"] = p.a_terms;
+                 d["coef_in_a"] = p.coef_in_a;
+                 d["seeds"] = p.seeds;
+                 d["unicritical"] = p.unicritical;
+                 d["critical_index"] = p.critical_index;
+                 d["greens_ok"] = p.greens_ok;
+                 d["greens_seed"] = p.greens_seed;
+                 d["crit_ok"] = p.crit_ok;
+                 d["all_critical"] = p.all_critical;
+                 return d;
+             },
+             py::arg("parameter_plane"), py::arg("strategy") = ParameterStrategy::Slowest,
+             py::arg("critical_index") = 0,
+             "What the GPU port needs to reproduce the certified-polynomial escape-time "
+             "paths of render_julia / render_parameter: a dict (see the C++ "
+             "EscapeTimePlan). ok=False with a reason when a shader cannot reproduce it.")
         .def("render_parameter",
              [](const Renderer& r, std::shared_ptr<CancelToken> cancel,
                 ParameterStrategy strategy, int critical_index) {

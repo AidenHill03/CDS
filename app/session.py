@@ -21,11 +21,16 @@ app/sandbox.py for the actual invocation:
 from __future__ import annotations
 
 import json
+import time
 
 import numpy as np
 
 import cdx
 from app.detection import FoundStore, PreimageState
+from app.gpu.engine import GpuShaderError, GpuUnavailable
+from app.gpu.routing import (GPU_MODES, Decision, escape_plan, fp64_beats_cpu, mode_validated,
+                             render_auto_fixup, render_on_gpu, targets_plan)
+from app.gpu.routing import decide as routing_decide
 from app.render_cache import RenderCache, make_key
 from app.settings import Settings
 from app.lyapunov import LExponentConfig, LyapunovConfig, bifurcation_density
@@ -200,7 +205,9 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
                critical_index: int = 0,
                targets: TargetsConfig | None = None,
                lyapunov: LyapunovConfig | None = None,
-               l_exponent: LExponentConfig | None = None):
+               l_exponent: LExponentConfig | None = None,
+               engine: str = "cpu", gpu=None, report=None, progress=None, on_preview=None,
+               pixel_mask=None, float64_only: bool = False):
     """Renders `rational_map` at `param` over `viewport`/`settings`, in the
     given mode. A free function rather than a Session method, and taking
     every value explicitly rather than reading them off a Session, so a
@@ -351,31 +358,110 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
     if mode not in RENDER_MODES:
         raise ValueError(f"unknown render mode {mode!r}; must be one of {RENDER_MODES}")
 
+    # ENGINE (app/gpu/routing.py): `engine` is the Engine setting, `gpu` the
+    # app's GpuEngine (None: CPU only), `report` an EngineReport filled in
+    # with what actually ran (the status chip), `progress` a callable(done,
+    # total) the GPU calls between tiles, `on_preview` a callable(array) that
+    # receives Auto's GPU float32 pass before its float64 fix-up (see
+    # routing.render_auto_fixup). The engine that runs is part of the cache
+    # key: a raw GPU image is close to, not identical with, cdx's.
+    # `pixel_mask` (internal: Auto's fix-up) renders on the CPU only where
+    # it is nonzero, uncached. `float64_only` (internal: the bifurcation
+    # measure's L, a Laplacian that amplifies float32 noise) never renders
+    # in float32.
+    decision, plan = _decide_engine(engine, gpu, rational_map, param, viewport, settings, mode,
+                                    strategy, critical_index, float64_only,
+                                    _targets_or_default(targets) if mode in TARGETS_MODES else None)
+    if report is not None:
+        report.engine, report.reason, report.cached = decision.engine, decision.reason, False
+        report.renderer, report.ms, report.tiles = "", 0.0, 0
+
+    extra = ((strategy, critical_index) if mode == "parameter" else
+             critical_index if mode == "parameter_period" else
+             _targets_or_default(targets).compute_key(
+                 "parameter" if mode == "parameter_targets" else "dynamical")
+             if mode in TARGETS_MODES else
+             (_lyapunov_or_default(lyapunov).key(),
+              critical_index if _lyapunov_or_default(lyapunov).strategy == "per_critical"
+              else None)
+             if mode in LYAPUNOV_MODES else
+             (l_exponent or LExponentConfig()).key()
+             if mode in L_MODES else None)
+
+    def cache_key(engine_used: str):
+        return make_key(rational_map.serialize(), param, mode, viewport.center, viewport.scale,
+                        viewport.resolution, settings.max_iter, settings.escape_radius, settings.tol,
+                        potential if mode in ("greens", "parameter_greens") else None,
+                        extra if engine_used == "cpu" else ("engine", engine_used, extra))
+
     key = None
     if cache is not None:
-        key = make_key(rational_map.serialize(), param, mode, viewport.center, viewport.scale,
-                       viewport.resolution, settings.max_iter, settings.escape_radius, settings.tol,
-                       potential if mode in ("greens", "parameter_greens") else None,
-                       (strategy, critical_index) if mode == "parameter" else
-                       critical_index if mode == "parameter_period" else
-                       _targets_or_default(targets).compute_key(
-                           "parameter" if mode == "parameter_targets" else "dynamical")
-                       if mode in TARGETS_MODES else
-                       (_lyapunov_or_default(lyapunov).key(),
-                        critical_index if _lyapunov_or_default(lyapunov).strategy == "per_critical"
-                        else None)
-                       if mode in LYAPUNOV_MODES else
-                       (l_exponent or LExponentConfig()).key()
-                       if mode in L_MODES else None)
+        key = cache_key(decision.engine)
         cached = cache.get(key)
         if cached is not None:
+            if report is not None:
+                report.cached = True
+                if decision.engine != "cpu" and gpu is not None:
+                    report.renderer = gpu.info.short_renderer
             return cached
 
     global RENDER_COMPUTE_COUNT
     RENDER_COMPUTE_COUNT += 1
+    t_start = time.perf_counter()
+
+    if decision.engine != "cpu" and mode != "parameter_bifurcation":   # that one: via L(a), below
+        gpu_extra = ({"lyapunov": _lyapunov_or_default(lyapunov), "critical_index": critical_index}
+                     if mode in LYAPUNOV_MODES else
+                     {"critical_index": critical_index} if mode == "parameter_period" else None)
+        try:
+            if decision.engine == "gpu32fix":
+                def cpu_pass(mask):
+                    return render_map(rational_map, param, viewport, settings, mode, cancel, None,
+                                      potential, strategy, critical_index, targets, lyapunov,
+                                      l_exponent, "cpu", None, None, None, None, mask)
+
+                def gpu64_pass(mask):
+                    try:
+                        return render_on_gpu(gpu, Decision("gpu64"), plan, mode, viewport, settings,
+                                             strategy, cancel, None, mask, gpu_extra)[0]
+                    except (GpuUnavailable, GpuShaderError):
+                        return cpu_pass(mask)
+
+                # the fastest float64 path validated for THIS kernel family
+                on_gpu = fp64_beats_cpu(gpu) and mode_validated(gpu, mode, True,
+                                                                bool(plan and plan.get("moving")))
+                array, gpu_report = render_auto_fixup(
+                    lambda: render_on_gpu(gpu, Decision("gpu32"), plan, mode, viewport, settings,
+                                          strategy, cancel, progress, None, gpu_extra),
+                    gpu64_pass if on_gpu else cpu_pass, cancel, on_preview,
+                    "GPU" if on_gpu else "CPU")
+            else:
+                array, gpu_report = render_on_gpu(gpu, decision, plan, mode, viewport, settings,
+                                                  strategy, cancel, progress, None, gpu_extra)
+        except (GpuUnavailable, GpuShaderError) as exc:
+            # Falls through to the CPU below, keyed and reported as a CPU image.
+            decision = Decision("cpu", f"GPU failed: {exc}" if isinstance(exc, GpuShaderError)
+                                else f"no usable GPU: {exc}")
+            if report is not None:
+                report.engine, report.reason = decision.engine, decision.reason
+            if cache is not None:
+                key = cache_key("cpu")
+        else:
+            if array is not None and mode in TARGETS_MODES:   # the conflict layer -> a payload's count
+                array = make_payload(array[0], array[1], array[2],
+                                     int(array[3].sum()) + int(gpu_report.extra_conflicts))
+            if report is not None:
+                for f in ("renderer", "ms", "tiles", "fixup_fraction", "fixup_engine", "gpu_ms",
+                          "fixup_ms", "mask"):
+                    setattr(report, f, getattr(gpu_report, f))
+            if array is not None and cache is not None and (cancel is None or not cancel.is_cancelled):
+                cache.put(key, array)
+            return array
 
     renderer = cdx.Renderer(map=cdx.Map.custom(rational_map, param), viewport=viewport,
                             settings=settings)
+    if pixel_mask is not None:
+        renderer.set_pixel_mask(np.ascontiguousarray(pixel_mask, dtype=np.uint8))
     if mode == "julia":
         # Stage 2: cycles are only computed (a real cost -- find_attractors
         # iterates every critical orbit) when the map genuinely needs them
@@ -478,7 +564,8 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
         array = np.stack([chi, kind, period, critical])
     elif mode == "parameter_bifurcation":
         base = render_map(rational_map, param, viewport, settings, "parameter_lyapunov_exponent",
-                          cancel, cache, l_exponent=l_exponent)
+                          cancel, cache, l_exponent=l_exponent, engine=engine, gpu=gpu,
+                          report=report, progress=progress, float64_only=True)
         res = base.shape[-1]
         h = 2.0 * viewport.scale / max(res - 1, 1)
         array = np.concatenate([base, bifurcation_density(base[0], h)[None]])
@@ -500,9 +587,28 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
     else:
         raise AssertionError(f"unreachable: mode={mode!r}")
 
+    if report is not None:
+        report.ms = (time.perf_counter() - t_start) * 1000.0
     if cache is not None and (cancel is None or not cancel.is_cancelled):
         cache.put(key, array)
     return array
+
+
+def _decide_engine(engine: str, gpu, rational_map, param, viewport, settings, mode, strategy,
+                   critical_index, float64_only: bool = False, targets=None):
+    """(Decision, plan) -- see app/gpu/routing.py. CPU without asking the GPU
+    when the setting is CPU, there is no engine, or the mode has no kernel."""
+    if engine == "cpu":
+        return Decision("cpu"), None
+    # The bifurcation measure is L(a)'s Laplacian: it runs where a float64 L(a) does.
+    if mode == "parameter_bifurcation":
+        mode, float64_only = "parameter_lyapunov_exponent", True
+    if gpu is None or mode not in GPU_MODES:
+        return routing_decide(engine, gpu, mode, viewport, None, float64_only), None
+    plan = escape_plan(rational_map, param, viewport, settings, mode, strategy, critical_index)
+    if mode in TARGETS_MODES and targets is not None:
+        plan = targets_plan(plan, targets, param, "parameter" if mode == "parameter_targets" else "julia")
+    return routing_decide(engine, gpu, mode, viewport, plan, float64_only), plan
 
 
 class Session:

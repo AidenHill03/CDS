@@ -34,7 +34,7 @@ from app.widgets import FlowLayout
 # a UI grouping concern, so it lives here rather than in app/settings.py
 # (which knows nothing about widgets or layout).
 FIELD_GROUPS = {
-    "Rendering": ["resolution", "max_iter", "escape_radius", "tol", "threads"],
+    "Rendering": ["engine", "resolution", "max_iter", "escape_radius", "tol", "threads"],
     "Coloring": ["color_palette", "color_scaling", "color_period"],
     "Green's function": ["greens_potential", "greens_band_width", "greens_period_bands",
                         "greens_contour"],
@@ -48,6 +48,8 @@ FIELD_GROUPS = {
 
 # A one-line note shown under a field's widget.
 FIELD_NOTES = {
+    "engine": "Auto: GPU float32 until float32 can no longer resolve a pixel, then GPU "
+              "float64 (when it beats the CPU here) or the CPU. The status bar says what ran.",
     "lyapunov_strategy": "Max/Min over the free critical orbits, or the one numbered by "
                          "the critical index (Parameter plane).",
     "lyapunov_metric": "Spherical: f# is finite at poles and ∞, and χ = −∞ on a "
@@ -89,7 +91,9 @@ def _widget_for(name: str) -> QSpinBox | QDoubleSpinBox | QComboBox | QCheckBox:
         return QCheckBox()
     if spec.choices is not None:
         box = QComboBox()
-        box.addItems(spec.choices)
+        labels = spec.choice_labels or {}
+        for choice in spec.choices:   # the stored value rides along as item data
+            box.addItem(labels.get(choice, choice), choice)
         return box
     if name == "cache_budget_bytes":
         box = QSpinBox()
@@ -146,7 +150,8 @@ def _from_widget_value(name: str, raw):
 
 def _set_widget(widget: QSpinBox | QDoubleSpinBox | QComboBox | QCheckBox, value) -> None:
     if isinstance(widget, QComboBox):
-        widget.setCurrentText(value)
+        i = widget.findData(value)
+        widget.setCurrentIndex(i if i >= 0 else widget.findText(value))
     elif isinstance(widget, QCheckBox):
         widget.setChecked(value)
     else:
@@ -155,7 +160,8 @@ def _set_widget(widget: QSpinBox | QDoubleSpinBox | QComboBox | QCheckBox, value
 
 def _get_widget(widget: QSpinBox | QDoubleSpinBox | QComboBox | QCheckBox):
     if isinstance(widget, QComboBox):
-        return widget.currentText()
+        data = widget.currentData()
+        return data if data is not None else widget.currentText()
     if isinstance(widget, QCheckBox):
         return widget.isChecked()
     return widget.value()

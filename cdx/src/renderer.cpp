@@ -811,6 +811,7 @@ Image Renderer::render_julia_polynomial(Image& escaped, const std::atomic<bool>*
 
     parallel_columns([&](int col) {
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: unselected pixels stay 0
             const Cplx c = view_.coord(col, row);
             double zr = c.real(), zi = c.imag();
             double out = 0.0;
@@ -968,6 +969,7 @@ Image Renderer::render_parameter_polynomial_unicritical(Image& escaped,
         std::vector<Cplx> scratch;
         CompiledMap compiled;   // refilled per pixel, buffers reused
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: unselected pixels stay 0
             const Cplx p = view_.coord(col, row);      // the PIXEL is the parameter
             Cplx c0;
             if (recognized) c0 = Map::critical_point(*recognized, p);
@@ -1091,6 +1093,7 @@ Image Renderer::render_parameter_polynomial_multicritical(
         std::vector<Cplx> scratch;
         CompiledMap compiled;   // refilled per pixel, buffers reused
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: unselected pixels stay 0
             const Cplx p = view_.coord(col, row);      // the PIXEL is the parameter
 
             std::vector<Cplx> crit;
@@ -1163,6 +1166,107 @@ Image Renderer::render_parameter_polynomial(ParameterStrategy strategy, int crit
     if (free_s.generic_free_count <= 1) return render_parameter_polynomial_unicritical(escaped, cancel);
     return render_parameter_polynomial_multicritical(strategy, critical_index, free_s, escaped,
                                                      cancel);
+}
+
+// -----------------------------------------------------------------------------
+// GPU port: see EscapeTimePlan. Mirrors render_julia_polynomial and
+// render_parameter_polynomial's dispatch decision for decision.
+// -----------------------------------------------------------------------------
+EscapeTimePlan Renderer::escape_time_plan(bool parameter_plane, ParameterStrategy strategy,
+                                          int critical_index) const {
+    EscapeTimePlan plan;
+    plan.r_user = settings_.escape_radius;
+    if (map_.family() == Family::Composed) { plan.reason = "composed map"; return plan; }
+    if (!map_.escape_certified()) { plan.reason = "rational map"; return plan; }
+    const RationalMap* custom = map_.custom_map();
+    const std::optional<Family> recognized = custom ? recognize_family(*custom) : std::nullopt;
+    const std::optional<Family> fam = custom ? recognized : std::optional<Family>(map_.family());
+
+    // f's coefficients at one parameter, ascending, trailing zeros trimmed.
+    auto coeffs_at = [&](Cplx p, std::vector<Cplx>& out) {
+        out.clear();
+        if (custom) {
+            if (!custom->polynomial_coefficients(p, out)) out.clear();
+        } else {   // built-in z^d + p
+            const int d = map_.degree();
+            out.assign(static_cast<std::size_t>(d) + 1, Cplx(0.0, 0.0));
+            out[0] = p;
+            out[static_cast<std::size_t>(d)] = Cplx(1.0, 0.0);
+        }
+        while (!out.empty() && out.back() == Cplx(0.0, 0.0)) out.pop_back();
+    };
+
+    if (!parameter_plane) {
+        plan.degree = map_.degree();
+        coeffs_at(map_.param(), plan.coeffs);
+        if (plan.coeffs.size() < 3) { plan.reason = "degree below 2"; return plan; }
+        const PolyEscape esc = poly_escape(map_, recognized, map_.param(), settings_.escape_radius);
+        plan.R2 = esc.R2;
+        plan.offset = esc.offset;
+        plan.log_lead = esc.log_lead;
+        plan.ok = true;
+        return plan;
+    }
+
+    // Parameter plane: the coefficients as polynomials in a.
+    if (custom) {
+        const PolyCoeffsInA fit = custom->compile_polynomial_coefficients_in_a();
+        if (!fit.valid) { plan.reason = "coefficients not polynomial in a"; return plan; }
+        plan.z_terms = fit.z_terms;
+        plan.a_terms = fit.a_terms;
+        plan.coef_in_a = fit.coef;
+    } else {
+        const int d = map_.degree();
+        plan.z_terms = d + 1;
+        plan.a_terms = 2;
+        plan.coef_in_a.assign(static_cast<std::size_t>(2 * (d + 1)), Cplx(0.0, 0.0));
+        plan.coef_in_a[1] = Cplx(1.0, 0.0);                                      // a^1 z^0
+        plan.coef_in_a[static_cast<std::size_t>(2 * d)] = Cplx(1.0, 0.0);        // a^0 z^d
+    }
+
+    // Green's and L(a) seeds (see EscapeTimePlan).
+    const bool cp_constant = fam || custom->critical_points_constant();
+    if (cp_constant) {
+        plan.greens_ok = true;
+        plan.greens_seed = fam ? Map::critical_point(*fam, Cplx(0.0, 0.0))
+                               : map_.critical_point_at(Cplx(1.0, 0.0));
+        const RationalMap rm = custom ? *custom : RationalMap::multibrot(map_.degree());
+        for (const Cplx& c : rm.critical_points(Cplx(1.0, 0.0)))
+            if (std::isfinite(c.real()) && std::isfinite(c.imag())) plan.all_critical.push_back(c);
+        plan.crit_ok = true;
+    }
+
+    // Same split as render_parameter_polynomial.
+    FreeCriticalStructure free_s;
+    if (custom && !recognized) free_s = custom->free_critical_structure();
+    plan.unicritical = !custom || recognized || free_s.generic_free_count <= 1;
+    if (plan.unicritical) {
+        plan.degree = fam ? Map(*fam, Cplx(0.0, 0.0)).degree() : custom->degree(Cplx(0.0, 0.0));
+        if (fam) {
+            plan.seeds = {Map::critical_point(*fam, Cplx(0.0, 0.0))};   // z^d + a: 0 for every a
+        } else if (custom->critical_points_constant()) {
+            plan.seeds = {map_.critical_point_at(Cplx(1.0, 0.0))};
+        } else {
+            plan.reason = "critical point moves with a";
+            return plan;
+        }
+        plan.ok = true;
+        return plan;
+    }
+    plan.degree = custom->degree(Cplx(0.0, 0.0));
+    if (strategy == ParameterStrategy::PerCritical) {
+        const CriticalLabelBase base = custom->critical_label_base();
+        if (!base.constant) { plan.reason = "critical points move with a"; return plan; }
+        plan.seeds = base.points;
+    } else {
+        if (!custom->critical_points_constant()) { plan.reason = "critical points move with a"; return plan; }
+        plan.seeds = custom->free_critical_points(
+            Cplx(1.0, 0.0), custom->distinct_critical_points(Cplx(1.0, 0.0)), free_s);
+    }
+    if (!plan.seeds.empty())
+        plan.critical_index = std::clamp(critical_index, 0, static_cast<int>(plan.seeds.size()) - 1);
+    plan.ok = true;
+    return plan;
 }
 
 // -----------------------------------------------------------------------------
@@ -1881,6 +1985,7 @@ Image Renderer::render_parameter_period_orbits(CriticalPointFamily seed_family, 
         std::vector<Cplx> scratch;
         CompiledMap compiled;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx a = view_.coord(col, row);      // the PIXEL is the parameter
             const std::vector<Cplx> seeds = from_map ? custom->critical_point_labels(a, label_base)
                                                      : tracked_seeds(seed_family, n, a);
@@ -1980,6 +2085,7 @@ Image Renderer::render_parameter_greens_polynomial(const std::atomic<bool>* canc
         std::vector<Cplx> scratch;
         CompiledMap compiled;   // refilled per pixel, buffers reused
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx p = view_.coord(col, row);      // the PIXEL is the parameter
             Cplx c0;
             if (recognized) c0 = Map::critical_point(*recognized, p);
@@ -2135,6 +2241,7 @@ Image Renderer::render_basin(const std::vector<Cycle>& cycles, Image* iterations
 
     parallel_columns([&](int col) {
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx c = view_.coord(col, row);
             double zr = c.real(), zi = c.imag();
             double label = 0.0;
@@ -2183,6 +2290,7 @@ Image Renderer::render_greens_polynomial(const std::atomic<bool>* cancel) const 
 
     parallel_columns([&](int col) {
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx c = view_.coord(col, row);
             double zr = c.real(), zi = c.imag();
 
@@ -2435,6 +2543,7 @@ TargetsResult Renderer::render_parameter_targets(const TargetSeed& seed,
         std::vector<Cplx> expr_stack, scratch;
         long long local_conflicts = 0;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
             rmap->compile_into(p, compiled);
             const InfinityStatus inf = infinity_status(compiled);
@@ -2497,6 +2606,7 @@ TargetsResult Renderer::render_julia_targets(const std::vector<Target>& targets,
         TargetScratch s = frame;
         long long local_conflicts = 0;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const TargetPixel px =
                 classify_targets(compiled, inf, view_.coord(col, row), targets, tol, opts, s);
             out.labels.at(col, row) = static_cast<double>(px.label);
@@ -2559,9 +2669,11 @@ LyapunovImages Renderer::render_julia_lyapunov(const LyapunovOptions& opts,
         target_orbit_options(map_, recognized, PolyCoeffsInA{}, a, settings_, degree, scratch);
 
     parallel_columns([&](int col) {
-        for (int row = 0; row < res; ++row)
+        for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             put_lyapunov(out, col, row,
                          pixel_lyapunov(compiled, inf, f, view_.coord(col, row), orbit_opts, opts), -1);
+        }
     }, cancel);
     return out;
 }
@@ -2588,6 +2700,7 @@ LyapunovImages Renderer::render_parameter_lyapunov(const LyapunovOptions& opts, 
         SphereFraction f;
         std::vector<Cplx> N, D, scratch;
         for (int row = 0; row < res; ++row) {
+            if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
             const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
             rmap->compile_into(p, compiled);
             const InfinityStatus inf = infinity_status(compiled);
@@ -2632,6 +2745,7 @@ Image Renderer::render_parameter_lyapunov_exponent(int samples, std::uint64_t se
         const int max_iter = std::max(settings_.max_iter, 10000);
         parallel_columns([&](int col) {
             for (int row = 0; row < res; ++row) {
+                if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
                 const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
                 const LyapunovExponent L = poly ? polynomial_lyapunov_exponent(*rmap, p, max_iter)
                                                 : estimate_lyapunov_exponent(*rmap, p, samples, 50, seed);

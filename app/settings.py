@@ -114,6 +114,13 @@ DEFAULT_PARAMETER_STRATEGY = "slowest"
 # mean of log f# over steps B .. N-1, after a burn-in of B steps.
 DEFAULT_LYAPUNOV_BURN_IN = 100
 DEFAULT_LYAPUNOV_N = 1000
+# Which engine renders (app/gpu/routing.py): Auto picks GPU float32, GPU
+# float64 or the CPU per view; the others force one.
+ENGINE_CHOICES = ("auto", "gpu32", "gpu64", "cpu")
+ENGINE_LABELS = {"auto": "Auto", "gpu32": "GPU float32", "gpu64": "GPU float64 (if available)",
+                 "cpu": "CPU"}
+DEFAULT_ENGINE = "auto"
+
 LYAPUNOV_METRIC_CHOICES = ("spherical", "euclidean")
 DEFAULT_LYAPUNOV_METRIC = "spherical"
 LYAPUNOV_STRATEGY_CHOICES = ("max", "min", "per_critical")
@@ -164,6 +171,8 @@ class FieldSpec:
     label: str
     exclusive_minimum: bool = False
     choices: tuple[str, ...] | None = None
+    # Display text per choice (the stored value stays the choice itself).
+    choice_labels: dict[str, str] | None = None
 
 
 # 200-4000, as originally specified. An earlier engine-cost measurement put
@@ -232,6 +241,8 @@ FIELD_SPECS: dict[str, FieldSpec] = {
                                   "Lyapunov burn-in B (steps skipped)"),
     "lyapunov_n": FieldSpec(int, 1, 1_000_000, DEFAULT_LYAPUNOV_N,
                             "Lyapunov steps N (averages steps B to N − 1)"),
+    "engine": FieldSpec(str, 0, 0, DEFAULT_ENGINE, "Engine", choices=ENGINE_CHOICES,
+                        choice_labels=ENGINE_LABELS),
     "lyapunov_metric": FieldSpec(str, 0, 0, DEFAULT_LYAPUNOV_METRIC,
                                  "Lyapunov metric", choices=LYAPUNOV_METRIC_CHOICES),
     # The parameter plane's combination of the free critical orbits' chi --
@@ -293,6 +304,7 @@ class Settings:
     lyapunov_burn_in: int = DEFAULT_LYAPUNOV_BURN_IN
     lyapunov_n: int = DEFAULT_LYAPUNOV_N
     lyapunov_metric: str = DEFAULT_LYAPUNOV_METRIC
+    engine: str = DEFAULT_ENGINE
     lyapunov_strategy: str = DEFAULT_LYAPUNOV_STRATEGY
     lyapunov_clamp: float = DEFAULT_LYAPUNOV_CLAMP
     lyapunov_colormap: str = DEFAULT_LYAPUNOV_COLORMAP

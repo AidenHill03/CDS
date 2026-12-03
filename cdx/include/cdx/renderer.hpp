@@ -428,6 +428,47 @@ constexpr int kTargetUndecided = -2;
 // -----------------------------------------------------------------------------
 // The renderer.
 // -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// GPU PORT (app/gpu): everything a shader needs to reproduce the CERTIFIED-
+// POLYNOMIAL escape-time paths (render_julia_polynomial and the two
+// render_parameter_polynomial paths) exactly -- the same coefficients, the
+// same certified radius data, the same critical seeds and the same
+// unicritical/multicritical split -- so the GPU never re-derives a choice
+// the CPU path makes. `ok` is false, with a human-readable `reason`, for
+// anything the shader cannot reproduce: a rational map, coefficients that
+// are not polynomials in a, or (parameter plane) free critical points that
+// move with a.
+// -----------------------------------------------------------------------------
+struct EscapeTimePlan {
+    bool        ok = false;
+    std::string reason;
+    int         degree = 0;              // the d in inv_log_d / escape_log_mod
+    double      r_user = 2.0;            // settings.escape_radius
+    // Dynamical plane: f at the bound parameter (ascending, trailing exact
+    // zeros trimmed) and its PolyEscape (R2 = max(rho, r_user)^2, offset =
+    // log|a_d|/(d-1), log_lead = log|a_d|).
+    std::vector<Cplx> coeffs;
+    double      R2 = 4.0, offset = 0.0, log_lead = 0.0;
+    // Parameter plane: coef_in_a[k * a_terms + j] multiplies a^j z^k (see
+    // PolyCoeffsInA), the free critical seeds (constant in a), and which
+    // path the CPU takes. critical_index is clamped into range.
+    int         z_terms = 0, a_terms = 0;
+    std::vector<Cplx> coef_in_a;
+    std::vector<Cplx> seeds;
+    bool        unicritical = false;
+    int         critical_index = 0;
+    // Parameter-plane Green's (render_parameter_greens_polynomial) follows
+    // ONE critical orbit, unicritical-style, for every polynomial: this seed,
+    // when it is constant in a (greens_ok).
+    bool        greens_ok = false;
+    Cplx        greens_seed{0.0, 0.0};
+    // L(a) (polynomial_lyapunov_exponent): every finite critical point, with
+    // multiplicity, when they are constant in a (crit_ok) -- critical_points(a)
+    // is then the same list at every a.
+    bool        crit_ok = false;
+    std::vector<Cplx> all_critical;
+};
+
 class Renderer {
 public:
     Renderer() = default;
@@ -455,6 +496,18 @@ public:
     // (complete_attractors_from_seeds / per_seed_outcomes) -- kept ONLY as a
     // test oracle and for A/B timing.
     void set_reconciled_parameter_path(bool on) { reconciled_parameter_path_ = on; }
+
+    // PIXEL MASK (the GPU engine's float64 fix-up, app/gpu/routing.py): when
+    // set, the modes the GPU runs -- the certified-polynomial paths of
+    // render_julia / render_parameter / render_greens / render_parameter_
+    // greens, render_julia_targets / render_parameter_targets,
+    // render_julia_lyapunov / render_parameter_lyapunov and render_
+    // parameter_lyapunov_exponent -- compute only the pixels whose mask byte is nonzero
+    // (mask[row * resolution + col], row 0 at the bottom) and leave the
+    // rest 0 -- each computed pixel bit-identical to a full render, since it
+    // is the same per-pixel code. The caller owns the bytes and keeps them
+    // alive for the render; nullptr (the default) computes everything.
+    void set_pixel_mask(const std::uint8_t* mask) { pixel_mask_ = mask; }
     bool reconciled_parameter_path() const { return reconciled_parameter_path_; }
 
     // --- render modes --------------------------------------------------------
@@ -604,6 +657,12 @@ public:
     Image render_parameter(const std::atomic<bool>* cancel = nullptr,
                            ParameterStrategy strategy = ParameterStrategy::Slowest,
                            int critical_index = 0, Image* escaped = nullptr) const;
+
+    // The GPU port's view of render_julia / render_parameter on a certified
+    // polynomial -- see EscapeTimePlan. Cheap (no per-pixel work).
+    EscapeTimePlan escape_time_plan(bool parameter_plane,
+                                    ParameterStrategy strategy = ParameterStrategy::Slowest,
+                                    int critical_index = 0) const;
 
     // Parameter_basin: each pixel is a parameter value a; the pixel value
     // is the NUMBER OF DISTINCT ATTRACTING CYCLES the map has at that a
@@ -993,6 +1052,10 @@ private:
     Viewport       view_;
     RenderSettings settings_;
     bool           reconciled_parameter_path_ = false;   // see set_reconciled_parameter_path
+    const std::uint8_t* pixel_mask_ = nullptr;                // see set_pixel_mask
+    bool masked_out(int col, int row) const {
+        return pixel_mask_ && !pixel_mask_[static_cast<std::size_t>(row) * view_.resolution + col];
+    }
 };
 
 }  // namespace cdx
