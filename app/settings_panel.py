@@ -41,7 +41,6 @@ FIELD_GROUPS = {
     "Parameter plane": ["parameter_strategy", "parameter_critical_index"],
     "Lyapunov": ["lyapunov_metric", "lyapunov_burn_in", "lyapunov_n", "lyapunov_strategy"],
     "Lyapunov colours": ["lyapunov_colormap", "lyapunov_clamp"],
-    "L(a) and bifurcation": ["lyapunov_L_samples", "lyapunov_L_rational_divisor"],
     "Navigation": ["param_marker_step", "param_marker_rate"],
     "Cache": ["cache_budget_bytes"],
 }
@@ -60,7 +59,7 @@ FIELD_NOTES = {
 
 # The two dock tabs (UI redesign): which groups each shows.
 RENDERING_GROUPS = {k: FIELD_GROUPS[k] for k in ("Rendering", "Parameter plane", "Lyapunov",
-                                                  "L(a) and bifurcation", "Navigation", "Cache")}
+                                                  "Navigation", "Cache")}
 COLORING_GROUPS = {k: FIELD_GROUPS[k] for k in ("Coloring", "Green's function", "Lyapunov colours")}
 
 # Live apply waits for a pause in editing (typing "800" is three edits),

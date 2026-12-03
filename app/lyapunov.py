@@ -179,47 +179,43 @@ def color_lyapunov(chi: np.ndarray, clamp: float = 2.0, colormap: str = "dusk") 
 
 # ==== L(a): the Lyapunov exponent of the maximal-entropy measure (Part 3) ============
 # L(f) = integral of log f# d(mu_f); its Laplacian in a is the bifurcation
-# measure mu_bif = (1/2pi) Delta L. Polynomials: exact (log d + the critical
-# points' Green's function, cdx.polynomial_lyapunov_exponent); rational
-# maps: estimated along a random backward orbit (cdx.estimate_lyapunov_
-# exponent), with the SAME random stream at every pixel of a render.
+# measure mu_bif = (1/2pi) Delta L. Exact everywhere: polynomials by log d +
+# the critical points' Green's function (cdx.polynomial_lyapunov_exponent),
+# every other rational map by DeMarco's formula (cdx.lyapunov_exact_
+# rational). The backward-orbit estimator (cdx.estimate_lyapunov_exponent)
+# stays in the engine as the tests' independent check; the app never runs it.
 L_MODES = ("parameter_lyapunov_exponent", "parameter_bifurcation")
-L_BURN_IN = 50
 
 
 @dataclass(frozen=True)
 class LExponentConfig:
-    """What an L(a) / bifurcation render computes (the cache key's part):
-    the estimator's samples M, and the resolution divisor for an estimated
-    (rational) family -- each pixel there is M backward steps, each a root
-    solve, so it renders 1/divisor of the pixels per side, scaled up."""
-    samples: int = 2000
-    rational_divisor: int = 16
+    """What an L(a) / bifurcation render computes beyond the map and view
+    (the cache key's part). Nothing, now that L is exact for every family
+    (the estimator's samples M and resolution divisor are gone); kept as the
+    place a future option would go, and so the render plumbing is unchanged."""
 
     @classmethod
     def from_settings(cls, settings) -> "LExponentConfig":
-        return cls(settings.lyapunov_L_samples, settings.lyapunov_L_rational_divisor)
+        return cls()
 
     def key(self) -> tuple:
-        return (self.samples, self.rational_divisor)
+        return ("exact",)
 
 
-def lyapunov_exponent(rational_map: cdx.RationalMap, a: complex, samples: int = 2000):
-    """L(f_a): exact for a polynomial at a, else the estimate (cdx.LyapunovExponent)."""
-    if cdx.polynomial_escape_certified(rational_map):
-        exact = cdx.polynomial_lyapunov_exponent(rational_map, a)
-        if exact.ok:
-            return exact
-    return cdx.estimate_lyapunov_exponent(rational_map, a, samples, L_BURN_IN)
+def lyapunov_exponent(rational_map: cdx.RationalMap, a: complex):
+    """L(f_a), exactly (cdx.LyapunovExponent): the polynomial formula for a
+    polynomial, else DeMarco's. .ok is False at a degenerate parameter."""
+    return cdx.exact_lyapunov_exponent(rational_map, a)
 
 
 def L_text(L) -> str:
-    """'0.7336 · exact' or '1.2157 ± 0.0018 · estimated, M = 2000'."""
+    """'0.7336 · exact', '1.0942 · exact (DeMarco)' for a rational map, or
+    '1.2157 ± 0.0018 · estimated, M = 2000' (the estimator, tests only)."""
     if not L.ok or not math.isfinite(L.value):
         return "undefined"
     v = f"{L.value:.4f}".replace("-", "−")
     if L.exact:
-        return f"{v} · exact"
+        return f"{v} · exact (DeMarco)" if L.demarco else f"{v} · exact"
     return f"{v} ± {L.std_error:.4f} · estimated, M = {L.samples}"
 
 
@@ -244,7 +240,7 @@ def pixel_spacing(viewport) -> float:
 def mass_in_view(density: np.ndarray, buffer_viewport, view_center: complex, view_scale: float) -> float:
     """The bifurcation mass inside the square view_center ± view_scale, from
     a density image rendered over buffer_viewport (row 0 at the bottom)."""
-    res = density.shape[0]   # may be below buffer_viewport.resolution (an estimated family)
+    res = density.shape[0]
     h = 2.0 * buffer_viewport.scale / max(res - 1, 1)
     coords = buffer_viewport.center.real - buffer_viewport.scale + h * np.arange(res)
     ycoords = buffer_viewport.center.imag - buffer_viewport.scale + h * np.arange(res)

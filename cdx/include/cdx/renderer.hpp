@@ -981,13 +981,13 @@ public:
                                              const std::atomic<bool>* cancel = nullptr) const;
 
     // L(a) per pixel (cdx/lyapunov.hpp): the Lyapunov exponent of the
-    // measure of maximal entropy of f_a. Certified polynomials: exact
-    // (polynomial_lyapunov_exponent, each critical orbit followed for
-    // max(settings().max_iter, 10000) steps); everything else: estimated
-    // (estimate_lyapunov_exponent) with `samples` and THE SAME seed at
-    // every pixel, so neighbouring pixels share their noise. `std_error`
-    // (optional) gets each pixel's standard error (0 where exact); `exact`
-    // (optional) 1 where the exact formula was used. NaN where undefined.
+    // measure of maximal entropy of f_a, exactly at every pixel. Certified
+    // polynomials: polynomial_lyapunov_exponent (each critical orbit
+    // followed for max(settings().max_iter, 10000) steps); every other
+    // non-composed map: DeMarco's formula (lyapunov_exact_rational).
+    // `samples` and `seed` are unused (kept for the API: the estimator no
+    // longer runs here). `std_error` (optional) is 0; `exact` (optional) is
+    // 1 wherever L is defined. NaN where undefined (a degenerate parameter).
     Image render_parameter_lyapunov_exponent(int samples = 2000, std::uint64_t seed = 0x5eed1a9u,
                                              Image* std_error = nullptr, Image* exact = nullptr,
                                              const std::atomic<bool>* cancel = nullptr) const;

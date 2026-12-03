@@ -189,24 +189,20 @@ STRATEGY_TOOLTIPS = {
 
 
 def strategy_header_text(mode: str, strategy: str, critical_index: int,
-                         lyapunov_strategy: str = "max", l_estimated_samples: int | None = None
+                         lyapunov_strategy: str = "max", l_demarco: bool = False
                          ) -> tuple[str, str]:
     """(text, tooltip) for a plane header: "Escape · per-critical #1" when
     `mode` uses the parameter strategy and it is not the default, else
     ("", "") -- the strategy is never a hidden setting. The Lyapunov plane
     has its own (max, the default, | min | per-critical). L(a) and the
-    bifurcation measure always say how L was obtained: "exact", or
-    "estimated, M samples" (l_estimated_samples, None for a polynomial)."""
+    bifurcation measure always say how L was obtained: "exact" for a
+    polynomial, "exact (DeMarco)" for any other rational map (l_demarco)."""
     if mode in L_MODES:
-        how = ("exact" if l_estimated_samples is None
-               else f"estimated, M = {l_estimated_samples}")
-        tip = ("L(a) = log d + Σ G(cⱼ) over the critical points (exact for a polynomial)"
-               if l_estimated_samples is None else
-               "L(a) estimated as the mean of log f# along a random backward orbit, the same "
-               "random stream at every pixel (Rendering ▸ L(a) and bifurcation)" +
-               ("" if mode != "parameter_bifurcation" else
-                ". The Laplacian amplifies the estimate's noise: neighbouring pixels share it only "
-                "when they are close in a (about 1e-3 for z² + a/z²), so zoom in or raise M"))
+        how = "exact (DeMarco)" if l_demarco else "exact"
+        tip = ("L(a) + log d = Σ G_F(ĉⱼ) − (2/d) log|Res F| over the critical points, "
+               "infinity included (DeMarco): exact, no sampling"
+               if l_demarco else
+               "L(a) = log d + Σ G(cⱼ) over the critical points (exact for a polynomial)")
         return f"{MODE_LABELS[mode][0]} · {how}", tip
     if mode == "parameter_lyapunov":
         if lyapunov_strategy == "max":
@@ -1971,16 +1967,12 @@ class ImageView(QWidget):
                                   self.session.targets)
         # L and chi are computed in float64 AT THE CURSOR, never read from
         # the image (whose values may come from a GPU float32 pass -- see
-        # app/gpu/routing.py, "POINT READOUTS"). An estimated L (a rational
-        # family: M root solves) is the image's own CPU value instead.
+        # app/gpu/routing.py, "POINT READOUTS"); exact for every family.
         if mode in L_MODES:
-            point = None
-            if cdx.polynomial_escape_certified(self.session.map):
-                try:
-                    point = lyapunov.lyapunov_exponent(self.session.map,
-                                                       self._pixel_to_complex(pixel))
-                except Exception:   # a degenerate parameter: fall back to the image
-                    point = None
+            try:
+                point = lyapunov.lyapunov_exponent(self.session.map, self._pixel_to_complex(pixel))
+            except Exception:   # a degenerate parameter: fall back to the image
+                point = None
             return lyapunov.describe_L_pixel(mode, payload, raw_row, col, point)
         if mode in LYAPUNOV_MODES:
             w = self._pixel_to_complex(pixel)
@@ -4647,9 +4639,8 @@ class SandboxWindow(QMainWindow):
             frame.set_strategy_text(*strategy_header_text(
                 pane.render_mode, settings.parameter_strategy,
                 settings.parameter_critical_index, settings.lyapunov_strategy,
-                None if pane.render_mode not in L_MODES
-                or cdx.polynomial_escape_certified(self.session.map)
-                else settings.lyapunov_L_samples))
+                pane.render_mode in L_MODES
+                and not cdx.polynomial_escape_certified(self.session.map)))
         self._equalize_footers()
         self._sync_targets_editor()
 

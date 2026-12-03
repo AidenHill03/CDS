@@ -236,7 +236,7 @@ def main() -> None:
     check(len(live_applied) == 1 and live_applied[0].max_iter == 203
           and live_applied[0].color_palette == "viridis",
           "a Coloring change keeps the Rendering values already applied (merged, not reverted)")
-    check(set(RENDERING_GROUPS) == {"Rendering", "Parameter plane", "Lyapunov", "L(a) and bifurcation",
+    check(set(RENDERING_GROUPS) == {"Rendering", "Parameter plane", "Lyapunov",
                                    "Navigation", "Cache"}
           and set(COLORING_GROUPS) == {"Coloring", "Green's function", "Lyapunov colours"},
           "Rendering: rendering/parameter plane/Lyapunov/navigation/cache; "

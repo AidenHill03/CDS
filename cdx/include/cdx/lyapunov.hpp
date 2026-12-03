@@ -40,6 +40,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace cdx {
@@ -153,10 +154,59 @@ struct LyapunovExponent {
     double std_error = 0.0;     // 0 for the exact formula
     int    samples = 0;         // the estimator's M; 0 for exact
     bool   exact = false;
+    bool   demarco = false;     // exact by DeMarco's formula (a rational map), not the polynomial one
     bool   ok = false;          // false: not a polynomial (exact), or a degenerate map
 };
 
 LyapunovExponent polynomial_lyapunov_exponent(const RationalMap& map, Cplx a, int max_iter = 10000);
+
+// ANY RATIONAL MAP, exactly (DeMarco, Math. Ann. 2003; Berteloot's survey,
+// arXiv 1207.0789, Thm 3.2.12). With F = (N^h, D^h) the homogeneous lift of
+// f = N/D of degree d (both homogenized to d = max(deg N, deg D)):
+//
+//   L(f) + log d = sum_{j=1}^{2d-2} G_F(c^_j) - (2/d) log|Res F|
+//
+// G_F(p) = lim d^-n log||F^n(p)|| (any norm) is computed renormalized:
+// log||p0|| + sum_k d^-(k+1) log||F(p_k)||, p_{k+1} = F(p_k)/||F(p_k)||,
+// stopped once d^-(k+1) bounds the remaining terms below 1e-17. The c^_j lift
+// the critical points WITH multiplicity, infinity included (2d-2 minus the
+// finite ones), scaled so det F'(z,w) = prod_j (c^_j ^ (z,w)); with the plain
+// lifts (c,1) and (1,0) that scaling is the constant kappa = det F'(q) /
+// prod_j (c^0_j ^ q), and G_F(t p) = G_F(p) + log|t| gives sum G_F(c^_j) =
+// sum G_F(c^0_j) + log|kappa|. det F'(z,1) = d (N'D - ND')(z) (Euler's
+// relation), exact from the coefficients. kappa is computed at two generic q;
+// a missing or doubled critical point makes them disagree. Res F is the
+// Sylvester determinant (|Res(z^d, w^d)| = 1, Res(tF) = t^(2d) Res F), its
+// log|.| from a pivoted LU. No randomness: a Laplacian of it is as clean as
+// the polynomial one.
+//
+// Uses the map's fraction at a, so a common factor of P and Q has already
+// cancelled (pq_reduction). Where Res F = 0 relative to the coefficients'
+// size (N and D share a root at this a only: Kim's (z^2+a)/(z^2-1) at
+// a = -1), ok = false: undefined. Composed maps never come here (CLAUDE.md).
+struct DeMarcoParts {
+    int    d = 0;
+    double sum_G = 0.0;          // sum_j G_F(c^0_j), the plain lifts
+    double log_kappa = 0.0;      // log|kappa| at the first generic point
+    double kappa_mismatch = 0.0; // |log|kappa(q1)| - log|kappa(q2)||: 0 up to rounding
+    double log_res = 0.0;        // log|Res F|
+    double log_res_relative = 0.0;   // log|Res F| minus log of its Hadamard bound (<= 0)
+    int    finite_critical = 0;  // critical points with multiplicity, finite ...
+    int    infinite_critical = 0;   // ... and at infinity: they sum to 2d - 2
+    bool   ok = false;
+    std::string failure;         // why not ok
+};
+
+DeMarcoParts demarco_parts(const RationalMap& map, Cplx a);
+LyapunovExponent lyapunov_exact_rational(const RationalMap& map, Cplx a);
+// log|Res(F0, F1)| of two binary forms of degree d given by their
+// dehomogenized coefficients (ascending in z, padded to d+1): the Sylvester
+// determinant, normalized so that |Res(z^d, w^d)| = 1. -inf when it is 0.
+double log_abs_homogeneous_resultant(const std::vector<Cplx>& N, const std::vector<Cplx>& D, int d);
+
+// L(f_a) exactly for any non-composed map: the polynomial formula when the
+// map is structurally a polynomial (cheaper), else DeMarco's.
+LyapunovExponent exact_lyapunov_exponent(const RationalMap& map, Cplx a, int max_iter = 10000);
 
 // ANY RATIONAL MAP, estimated: random backward orbits equidistribute to mu_f
 // (Lyubich; Freire-Lopes-Mane), so L is the mean of log f#(z_k) along one:

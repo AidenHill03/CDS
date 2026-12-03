@@ -348,9 +348,9 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
         the cache key's part; its colours (±L, colour map) are applied at
         paint time, so changing them never renders.
       - "parameter_lyapunov_exponent" returns stacked (L, std_error, exact):
-        L(a) exact for a polynomial, else estimated (std_error > 0); for an
-        estimated family the arrays are the viewport's resolution divided
-        by `l_exponent`'s rational_divisor (at least 8) per side.
+        L(a) exact at every pixel (the polynomial formula, else DeMarco's),
+        so std_error is 0 and exact 1 wherever L is defined (NaN at a
+        degenerate parameter), at the viewport's full resolution.
         "parameter_bifurcation" is that payload plus a fourth layer, the
         bifurcation measure's density (1/2pi) Delta L (NaN on the rim), from
         the SAME L(a) render (one cache entry serves both modes).
@@ -570,14 +570,7 @@ def render_map(rational_map: cdx.RationalMap, param: complex, viewport: cdx.View
         h = 2.0 * viewport.scale / max(res - 1, 1)
         array = np.concatenate([base, bifurcation_density(base[0], h)[None]])
     elif mode == "parameter_lyapunov_exponent":
-        cfg_l = l_exponent or LExponentConfig()
-        if not cdx.polynomial_escape_certified(rational_map) and cfg_l.rational_divisor > 1:
-            # Estimated: M root solves per pixel -- render fewer, display scaled.
-            res = max(8, viewport.resolution // cfg_l.rational_divisor)
-            renderer = cdx.Renderer(map=cdx.Map.custom(rational_map, param),
-                                    viewport=cdx.Viewport(viewport.center, viewport.scale, res),
-                                    settings=settings)
-        L, se, exact = renderer.render_parameter_lyapunov_exponent(cfg_l.samples, cancel=cancel)
+        L, se, exact = renderer.render_parameter_lyapunov_exponent(cancel=cancel)
         array = np.stack([L, se, exact])
     elif mode == "lyapunov":
         cfg = _lyapunov_or_default(lyapunov)
