@@ -84,6 +84,9 @@ class EquationPanel(QWidget):
         self._redo_stack: list[str] = []
         self._current_params: list[str] = []
         self._param_fields: dict[str, ComplexField] = {}
+        # Called whenever the parameter table is rebuilt (which parameter is
+        # active may have changed): SandboxWindow relabels the header's `a =`.
+        self.on_param_table_changed: Callable[[], None] | None = None
 
         self._build_ui()
         self._refresh_all()
@@ -330,6 +333,10 @@ class EquationPanel(QWidget):
         return self._save_family(name) is not None
 
     # ---- the form picker ---------------------------------------------------------------------
+    def focus_formula(self) -> None:
+        """The cursor goes to the formula field (opening the editor does this)."""
+        self._formula_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def form(self) -> str:
         return self._form
 
@@ -474,9 +481,15 @@ class EquationPanel(QWidget):
         """Applies any pending (debounced) preview update now."""
         self._live_preview.flush()
 
-    def set_active_field(self, field: QWidget) -> None:
+    def active_param_name(self) -> str:
+        """The parameter the parameter plane sweeps ('' when the map has none)."""
+        return self._active_combo.currentText() if self._current_params else ""
+
+    def set_active_field(self, field: QWidget | None) -> None:
         """The value field for the ACTIVE parameter -- the window's own `a`
-        field (kept in sync with clicks and nudges on the plane)."""
+        field (kept in sync with clicks and nudges on the plane). None: the
+        field lives elsewhere (the 1.0 header bar), and the table's row for
+        the active parameter says so."""
         self._active_field = field
         self._rebuild_param_table()
 
@@ -510,6 +523,8 @@ class EquationPanel(QWidget):
             add(none, 1, 0)
             if self._active_field is not None:
                 self._active_field.hide()
+            if self.on_param_table_changed is not None:
+                self.on_param_table_changed()
             return
         active = self._active_combo.currentText()
         for row, name in enumerate(self._current_params, start=1):
@@ -524,7 +539,7 @@ class EquationPanel(QWidget):
                     field.show()
                     self._param_grid.addWidget(field, row, 1)
                 else:
-                    field = QLabel("(set on the plane)")
+                    field = QLabel("(in the header bar)")
                     field.setProperty("role", "muted")
                     add(field, row, 1)
             else:
@@ -537,6 +552,8 @@ class EquationPanel(QWidget):
             self._plane_group.addButton(radio)
             add(radio, row, 2)
         self._param_grid.setColumnStretch(1, 1)
+        if self.on_param_table_changed is not None:
+            self.on_param_table_changed()
 
     # ---- external resync: session.map was replaced wholesale (e.g. a family load) ------
     def refresh_from_session(self) -> None:

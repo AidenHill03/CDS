@@ -6,9 +6,10 @@
   TabbedDock        a QDockWidget holding an underline tab strip + stacked
                     pages, collapsible to just its tab strip (a vertical
                     strip when docked at the side).
-  MapChip           the top bar's "family  formula" pill.
-  TopBar            wordmark, map chip, workspace switch, Coupled/Single,
-                    render status, Reset view, Export.
+  MapChip           the header bar's "family  formula" pill (opens the
+                    equation editor).
+  TopBar            the header bar: map chip, the value of a, the cursor
+                    readout, the workspace switch, engine/render status.
 
 Looks come from app/theme.py through dynamic properties; nothing here
 hard-codes a color.
@@ -699,7 +700,7 @@ class ElidedLabel(QLabel):
 
 # ---- map chip ---------------------------------------------------------------------------
 class MapChip(QPushButton):
-    """'family  formula' in a pill; clicking it opens the Library. The
+    """'family  formula' in a pill; clicking it opens the equation editor. The
     formula is typeset (app.mathdisplay) in compact mode, fitted to the
     chip's height, middle-elided when too wide; hovering shows the full
     typeset formula."""
@@ -766,24 +767,45 @@ class MapChip(QPushButton):
         return QSize(min(w, self.sizeHint().width()), self.sizeHint().height())
 
 
-# ---- top bar -----------------------------------------------------------------------------
+# ---- header bar ----------------------------------------------------------------------------
 class TopBar(QWidget):
-    """Layout only: SandboxWindow wires every control."""
+    """The header bar: the only always-visible control (the 1.0 design pass).
+
+        [name  f(z)]  a = [value]   cursor readout           [Explore|…]  engine · status
+
+    The chip shows the map's name and its typeset f(z); clicking it opens the
+    equation editor. The value of the active parameter is edited in place
+    (SandboxWindow puts its own `a` field here: set_param_field). Layout
+    only: SandboxWindow wires every control."""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("TopBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 8, 18, 8)
-        layout.setSpacing(14)
-
-        self.wordmark = QLabel("PHOENIX", self)
-        self.wordmark.setProperty("role", "wordmark")
-        layout.addWidget(self.wordmark)
+        layout.setContentsMargins(12, 5, 14, 5)
+        layout.setSpacing(12)
 
         self.map_chip = MapChip(self)
         layout.addWidget(self.map_chip)
+
+        self.param_name_label = QLabel("a =", self)
+        self.param_name_label.setProperty("mono", True)
+        self.param_name_label.setProperty("role", "paramName")
+        layout.addWidget(self.param_name_label)
+        self._param_slot = QHBoxLayout()
+        self._param_slot.setSpacing(0)
+        layout.addLayout(self._param_slot)
+        self.param_field: QWidget | None = None
+
+        # The cursor's coordinates (the old status bar's one job).
+        self.cursor_label = QLabel("", self)
+        self.cursor_label.setProperty("mono", True)
+        self.cursor_label.setProperty("role", "statusText")
+        self.cursor_label.setAccessibleName("Cursor coordinates")
+        self.cursor_label.setMinimumWidth(40)
+        self.cursor_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.cursor_label, 1)
 
         self.workspace_switch = SegmentedControl(
             [Segment("explore", "Explore", "The parameter and dynamical planes")], self,
@@ -792,35 +814,30 @@ class TopBar(QWidget):
         self.workspace_switch.hide()   # shown once a module registers a workspace
         layout.addWidget(self.workspace_switch)
 
-        self.view_switch = SegmentedControl(
-            [Segment(True, "Coupled", "Coupled view: parameter plane and dynamical plane side by side"),
-             Segment(False, "Single", "Single view: one plane, any mode")], self,
-            accessible_name="Coupled or single view")
-        self.view_switch.set_current(True)
-        layout.addWidget(self.view_switch)
-
-        layout.addStretch(1)
-
         self.status_label = QLabel("", self)
         self.status_label.setProperty("role", "status")
         layout.addWidget(self.status_label)
         self.progress = QProgressBar(self)
-        self.progress.setFixedWidth(120)
+        self.progress.setFixedWidth(90)
         self.progress.setTextVisible(False)
         self.progress.setRange(0, 1)
         self.progress.setValue(1)
         self.progress.setAccessibleName("Render progress")
         layout.addWidget(self.progress)
 
-        self.reset_button = QToolButton(self)
-        self.reset_button.setIcon(reset_icon(theme.color("text")))
-        self.reset_button.setIconSize(QSize(16, 16))
-        self.reset_button.setAccessibleName("Reset view")
-        layout.addWidget(self.reset_button)
+    def set_param_field(self, field: QWidget) -> None:
+        """Put the window's `a` field in the bar (edited in place)."""
+        self.param_field = field
+        field.setParent(self)
+        field.setMaximumWidth(260)
+        self._param_slot.addWidget(field)
 
-        self.export_button = QPushButton("Export", self)
-        self.export_button.setProperty("role", "primary")
-        layout.addWidget(self.export_button)
+    def set_param_name(self, name: str | None) -> None:
+        """'a =' for the active parameter; no parameter hides the field."""
+        self.param_name_label.setText(f"{name} =" if name else "")
+        self.param_name_label.setVisible(bool(name))
+        if self.param_field is not None:
+            self.param_field.setVisible(bool(name))
 
     def _fit_chip(self) -> None:
         """Caps the map chip to the width the other controls leave at their
@@ -833,7 +850,12 @@ class TopBar(QWidget):
         for i in range(layout.count()):
             item = layout.itemAt(i)
             w = item.widget()
-            if w is None or w is self.map_chip or not w.isVisibleTo(self):
+            if w is None and item.layout() is not None:   # the `a` field's slot
+                others += item.layout().sizeHint().width()
+                visible += 1
+                continue
+            if (w is None or w is self.map_chip or w is self.cursor_label
+                    or not w.isVisibleTo(self)):
                 continue
             others += w.sizeHint().width()
             visible += 1

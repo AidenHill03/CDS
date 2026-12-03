@@ -134,7 +134,7 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  KeyBinding(sequences=("Ctrl+0",))),
 
     # Working in the plot, by plane
-    ControlEntry("plot.hover_readout", PLOT, "Show the point under the cursor in the status bar",
+    ControlEntry("plot.hover_readout", PLOT, "Show the point under the cursor in the header bar",
                  ANY_PANE, MouseBinding("hover")),
     ControlEntry("plot.click_seed", PLOT, "Seed an orbit at the clicked point (sets z0)",
                  DYNAMICAL, MouseBinding("click"), hint="seed orbit"),
@@ -163,53 +163,58 @@ CONTROLS: tuple[ControlEntry, ...] = (
     ControlEntry("plot.space_step", ORBITS, "Step the orbit once", DYNAMICAL,
                  PlotKey((Qt.Key.Key_Space,)), hint="step orbit"),
     ControlEntry("plot.shift_space_run", ORBITS,
-                 "Run N steps (N is the number next to Run N in the orbit strip)", DYNAMICAL,
+                 "Run N steps (N is the number next to Run N in the Orbit window)", DYNAMICAL,
                  PlotKey((Qt.Key.Key_Space,), modifiers=("shift",))),
     ControlEntry("note.orbit_strip", ORBITS,
-                 "The orbit strip under the dynamical plane has z₀, Step, Run N and Clear, "
-                 "and a readout of n, zₙ and the orbit's fate; typing a value into z₀ seeds "
-                 "an orbit too. The chips on the image show z₀, n and the fate.", DYNAMICAL),
+                 "Points ▸ Orbit… opens a small floating window with z₀, Step, Run N and "
+                 "Clear, and a readout of n, zₙ and the orbit's fate; typing a value into z₀ "
+                 "seeds an orbit too, and so does clicking the dynamical plane. The chips on "
+                 "the image show z₀, n and the fate.", DYNAMICAL),
 
     ControlEntry("note.preimages", ORBITS,
-                 "Pre-images (in the orbit strip) marks the pre-images of z₀, depth 1-6 (the "
-                 "arrow sets it; at most 4096 points): rings at depth 1, fading dots deeper. "
+                 "Points ▸ Pre-images… marks the pre-images of a point (z₀ by default), depth "
+                 "1-6 (at most 4096 points): rings at depth 1, fading dots deeper. "
                  "Right-click a critical, fixed or cycle point for its own pre-images.",
                  DYNAMICAL),
     ControlEntry("note.find_row", PLOT,
-                 "Find (under the parameter plane), from the current a: Centre (Newton in a; "
-                 "the period detected here), Bifurcation (a bond point p/q, the root, every "
-                 "bond point to q ≤ 6, the component boundary), Misiurewicz (type k, p). Found "
-                 "points are listed in Facts; click one, or its label on the plane, to go there.",
+                 "The Points menu's finders start from the current a (each dialog can change "
+                 "it): Find centre… (Newton in a; the period detected here), Find bifurcation "
+                 "point… (a bond point p/q, or the root for 0/1), Mark all bond points and Trace "
+                 "component boundary, Find Misiurewicz point… (type k, p). Found points are "
+                 "listed in Facts; click one, or its label on the plane, to go there. Points ▸ "
+                 "Show found / Clear found.",
                  PARAMETER),
 
     # Panels (one or two lines per tab)
     ControlEntry("note.view_tab", PANELS,
-                 "Each plane has its mode buttons in its header and a Layers ▾ menu under it "
-                 "(the same overlay switches as the View menu); Coupled | Single, Reset view "
-                 "and Export are in the top bar. Click a plane to make it the focused one.",
-                 "Planes"),
+                 "Modes are in View ▸ Parameter plane and View ▸ Dynamical plane (a mode acts "
+                 "on the plane showing that kind of plane); overlays in View ▸ Layers; "
+                 "Coupled / Single view and the corner labels (View ▸ Plane labels) there too. "
+                 "Click a plane to make it the focused one.", "Planes"),
     ControlEntry("note.equation_tab", PANELS,
-                 "The bottom line shows f(z) and a; Edit · Build, Rendering and Coloring "
-                 "open those tabs (click again to collapse). Type a formula and press Return; "
-                 "the 'on plane' radio picks the parameter the parameter plane sweeps; Add "
-                 "pole / Add zero; Undo / Redo (also in the Edit menu).", "Equation tab"),
+                 "The header bar shows the map, f(z) and a; click f(z) (or Map ▸ Edit "
+                 "equation…) for the editor. Type a formula and press Return; the 'on plane' "
+                 "radio picks the parameter the parameter plane sweeps; Add pole / Add zero; "
+                 "Undo / Redo (also in the Edit menu). Map ▸ Build and Map ▸ Forms hold the "
+                 "builders and the form picker.", "Equation editor"),
     ControlEntry("note.settings_tabs", PANELS,
-                 "Rendering and Coloring apply as you edit, after a short pause; an invalid "
-                 "value shows its error under the field and is not applied.",
-                 "Rendering & Coloring tabs"),
+                 "Render ▸ Rendering settings… and Render ▸ Coloring… open as windows that "
+                 "apply as you edit, after a short pause; an invalid value shows its error "
+                 "under the field and is not applied. Render ▸ Engine picks the engine.",
+                 "Rendering & Coloring"),
     ControlEntry("panel.facts_seed", PANELS,
-                 "Critical- or fixed-point row: seed an orbit there", "Facts tab",
+                 "Critical- or fixed-point row: seed an orbit there", "Facts window",
                  MouseBinding("click", target="row")),
     ControlEntry("panel.facts_center", PANELS,
-                 "Attracting-cycle or pole row: center the view there", "Facts tab",
+                 "Attracting-cycle or pole row: center the view there", "Facts window",
                  MouseBinding("click", target="row")),
     ControlEntry("panel.library_load", PANELS, "Load that family (or select it and press Return)",
-                 "Library tab",
+                 "Library window",
                  MouseBinding("double-click", target="entry")),
     ControlEntry("note.library_tab", PANELS,
                  "Search by name or formula. Each entry's ⋯ menu has Load (and, for your own "
                  "entries, Rename / Delete); Save current as… adds the current map. Presets "
-                 "are read-only; notes are saved as you type.", "Library tab"),
+                 "are read-only; notes are saved as you type.", "Library window"),
 
     # Keyboard shortcuts (application-wide QActions)
     ControlEntry("app.save", SHORTCUTS, "Save Experiment…", ANYWHERE,
@@ -217,8 +222,14 @@ CONTROLS: tuple[ControlEntry, ...] = (
     ControlEntry("app.open", SHORTCUTS, "Open Experiment…", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.Open)),
     ControlEntry("app.export_image", SHORTCUTS, "Export Image (PNG)…", ANYWHERE,
+                 KeyBinding(sequences=("Shift+Ctrl+E",))),
+    ControlEntry("app.edit_equation", SHORTCUTS, "Edit equation… (the equation editor)", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+E",))),
-    ControlEntry("app.settings", SHORTCUTS, "Settings… (the Rendering tab)", ANYWHERE,
+    ControlEntry("app.facts", SHORTCUTS, "Facts (this map at this a)", ANYWHERE,
+                 KeyBinding(sequences=("Ctrl+I",))),
+    ControlEntry("app.library", SHORTCUTS, "Library…", ANYWHERE,
+                 KeyBinding(sequences=("Ctrl+L",))),
+    ControlEntry("app.settings", SHORTCUTS, "Settings… (Rendering settings)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.Preferences, fallback=("Ctrl+,",))),
     ControlEntry("app.undo", SHORTCUTS,
                  "Undo an Equation edit; in a plane, the last change to a (in a text field: "
@@ -228,12 +239,15 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  "Redo an Equation edit; in a plane, a change to a (in a text field: redo "
                  "typing)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.Redo)),
-    ControlEntry("app.go_to_tab", SHORTCUTS,
-                 "Go to a tab: Facts, Library, Info (then any module tabs), Equation, "
-                 "Rendering, Coloring, then Orbit (the cursor goes to the orbit strip's z₀), "
-                 "and the next workspace", ANYWHERE,
-                 KeyBinding(sequences=("Ctrl+1", "Ctrl+9"), is_range=True)),
-    ControlEntry("app.info", SHORTCUTS, "Open this Info tab", ANYWHERE,
+    ControlEntry("app.parameter_mode", SHORTCUTS,
+                 "Parameter-plane mode, in View ▸ Parameter plane order: Escape, Green's, "
+                 "Period, Cycles, Targets, Lyapunov, L(a), Bifurcation measure", ANYWHERE,
+                 KeyBinding(sequences=("Ctrl+1", "Ctrl+8"), is_range=True)),
+    ControlEntry("app.dynamical_mode", SHORTCUTS,
+                 "Dynamical-plane mode, in View ▸ Dynamical plane order: Escape, Basins, "
+                 "Green's, Targets, Lyapunov", ANYWHERE,
+                 KeyBinding(sequences=("Shift+Ctrl+1", "Shift+Ctrl+5"), is_range=True)),
+    ControlEntry("app.info", SHORTCUTS, "Open Controls & Shortcuts", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.HelpContents, sequences=("F1",))),
 )
 

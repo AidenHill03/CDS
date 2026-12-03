@@ -57,6 +57,7 @@ _CONFIG_DIR = ""
 _configure_offscreen()
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 failures = 0
@@ -233,7 +234,7 @@ def main() -> None:
         check(inside(tip.geometry(), av), f"{label}: {fmt(tip.geometry())} inside {fmt(av)}")
     FormulaToolTip.hide_for(owner)
 
-    # ---- the Equation dock and the Library header, in the real window -------------------------
+    # ---- the equation editor and the Library header, in the real window -------------------------
     print("\nEquation preview and Library header (1100x720 window):")
     from app import sandbox as sandbox_module
     from app import settings as settings_module
@@ -249,39 +250,37 @@ def main() -> None:
     window.show()
     settle(app)
     ep = window.equation_panel
-    dock = window.settings_dock
-    dock.reveal(ep)
+    window.edit_equation()
+    settle(app)
+    pop = window.equation_popover
     ep.apply_expression("(z^3 + a*z^2 + 2*z - 1)/(3*z^2 - a + (z-1)^2/(z+2))")
     ep.flush_preview()
     settle(app)
-    check(dock.minimumHeight() > 0 and dock.minimumHeight() <= 200,
-          f"the expanded dock has a minimum height ({dock.minimumHeight()} px)")
-    for want in (400, 220, 150, 40):
-        window.resizeDocks([dock], [want], Qt.Orientation.Vertical)
+    avail = pop.screen().availableGeometry()
+    check(pop.isVisible() and avail.contains(pop.frameGeometry()),
+          "the equation editor opens inside the screen (app.popups placement)")
+    chip_bottom = window.top_bar.map_chip.mapToGlobal(QPoint(0, window.top_bar.map_chip.height())).y()
+    check(pop.geometry().top() >= chip_bottom - 1,
+          "...under the header bar's f(z)")
+    for want in (420, 340, 260):
+        pop.resize(pop.width(), want)
         settle(app)
         pv = ep.preview()
-        page = dock.stack.currentWidget()
-        top = pv.mapTo(page, QPoint(0, 0)).y()
+        top = pv.mapTo(pop, QPoint(0, 0)).y()
         box = pv.painted_box()
-        visible = top >= 0 and top + pv.height() <= page.height() and box.h <= pv.height() + 0.5
-        check(visible, f"dock {dock.height()} px: preview {pv.height()} px fully visible "
+        visible = top >= 0 and top + pv.height() <= pop.height() and box.h <= pv.height() + 0.5
+        check(visible, f"editor {pop.height()} px: preview {pv.height()} px fully visible "
                        f"({'fitted' if pv.is_fitted() else 'full size'})")
-    window.resizeDocks([dock], [260], Qt.Orientation.Vertical)
+    QTest.keyClick(pop, Qt.Key.Key_Escape)
     settle(app)
-    check(not ep.preview().is_fitted(), "with room, the preview is full size")
-    dock.set_collapsed(True)
-    settle(app)
-    check(dock.height() <= dock.header.sizeHint().height() + 2, "the dock still collapses to its tab strip")
-    dock.set_collapsed(False)
-    settle(app)
-    check(dock.height() >= dock.minimumHeight(), "...and expands back to at least its minimum")
+    check(not pop.isVisible(), "Escape closes the equation editor")
 
     # Library: selecting the first "Yours" row brings the YOURS header with it.
     ep.apply_expression("z^3 + a/z")
     window.library_panel.save_as("Mine one")
     ep.apply_expression("z^4 + a")
     window.library_panel.save_as("Mine two")
-    window.sidebar.reveal(window.library_panel)
+    window.library_window.open()
     settle(app)
     lp = window.library_panel
     lp._list.scrollToTop()
@@ -291,8 +290,8 @@ def main() -> None:
     vp = lp._list.viewport()
     check(header is not None and header.top() >= 0 and header.bottom() <= vp.height(),
           f"YOURS header fully visible when its first row is selected ({header})")
-    field_bottom = lp.search_field.mapTo(window, QPoint(0, lp.search_field.height())).y()
-    vp_top = vp.mapTo(window, QPoint(0, 0)).y()
+    field_bottom = lp.search_field.mapTo(window.library_window, QPoint(0, lp.search_field.height())).y()
+    vp_top = vp.mapTo(window.library_window, QPoint(0, 0)).y()
     check(vp_top - field_bottom >= 6, f"the list's rows start {vp_top - field_bottom} px under the search field")
     window.close()
 

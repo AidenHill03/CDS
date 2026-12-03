@@ -1,17 +1,13 @@
-"""app/orbit_panel.py -- the orbit strip under the dynamical plane (artboard D).
+"""app/orbit_panel.py -- the orbit controls (Points ▸ Orbit…, a floating tool window).
 
-    ┃ORBIT  z₀ [0.55 − 0.35i]  Step  [10] Run N  Clear        Layers ▾ 3
-    ┃n = 14 · z₁₄ = −0.1928 + 0.7079i · → attracting 3-cycle, |λ| = 5.8·10⁻⁴
+    ORBIT  z₀ [0.55 − 0.35i]  Step  [10] Run N  Clear
+    n = 14 · z₁₄ = −0.1928 + 0.7079i · → attracting 3-cycle, |λ| = 5.8·10⁻⁴
 
-Always visible, directly under whichever plane is the dynamical one
-(SandboxWindow moves it with PlaneFrame.attach_strip as modes change) -- it
-is meaningless without the image it overlays and must stay in reach while
-the user clicks that image to seed a new orbit. It used to be a tab of the
-bottom dock, where people could not find it.
-
-The control row wraps (FlowLayout) at narrow widths, so the strip grows a
-line instead of pushing the window's bottom edge off screen. The trailing
-slot on the right holds the plane's Layers button (set_trailing).
+They drive whichever plane is the dynamical one (SandboxWindow re-targets
+them with set_image_view as modes change); clicking that plane still seeds
+z₀. The control row wraps (FlowLayout) when the window is narrow. The
+trailing slot (set_trailing) is unused since the 1.0 design pass removed the
+per-plane Layers button.
 
 This widget owns no orbit state itself -- app.orbit_tracker.OrbitTracker
 (held by ImageView, since painting the traced orbit and handling the
