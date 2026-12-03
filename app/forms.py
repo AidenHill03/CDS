@@ -490,8 +490,8 @@ def form_display(rational_map: cdx.RationalMap, a: complex, form: str,
     at_a = f"at a = {_a_text(a)}" if rational_map.has_parameter() else ""
     if F.is_zero():
         return FormDisplay(form, parse_display("0"), "0", "0", "", at_a, "The map is identically 0.")
-    note = ""
-    if F.cancelled:
+    note = reduction_note(rational_map, a)   # P and Q shared a factor (reduced in the engine)
+    if F.cancelled and not note:
         common = " · ".join(factor_text(number_text(r.point), r.multiplicity) for r in F.cancelled)
         common = common.replace("-", MINUS).replace("*i", "i")
         note = f"N and D share {common}: cancelled, showing the reduced map (degree {F.degree()})."
@@ -517,3 +517,60 @@ def default_form(rational_map: cdx.RationalMap) -> str:
     """The form a map is shown in when it is loaded: the one it was built in."""
     spec = spec_from_json(rational_map.authored_form)
     return spec.form if spec is not None else "expression"
+
+
+# =================================================================================================
+# Common factors of P and Q (cdx RationalMap.pq_reduction)
+# =================================================================================================
+_SUPERSCRIPT = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def _pretty_math(text: str) -> str:
+    """Parser text for people: z^2 → z², spaced + and −, no '*'."""
+    text = re.sub(r"\^(\d+)", lambda m: m.group(1).translate(_SUPERSCRIPT), text)
+    text = text.replace("*i", "i").replace("*", "·")
+    text = re.sub(r"(?<=[0-9a-zA-Z)²³⁴⁵⁶⁷⁸⁹¹⁰])([+-])(?=[0-9a-zA-Z(])", r" \1 ", text)
+    return text.replace("-", MINUS)
+
+
+def _reduced_text(F: cdx.FactoredForm) -> str:
+    """The reduced map as k·∏(z−ζ)^m / ∏(z−π)^n, a 1/n constant written as
+    a division: (z+1)²/4 rather than 0.25·(z+1)²."""
+    fs = factored_spec_at(F)
+    k = snap(F.k)
+    inv = 1.0 / k if k != 0 else 0
+    n = round(inv.real) if isinstance(inv, complex) and inv.imag == 0 else None
+    num, den = fs.numerator_texts(), fs.denominator_texts()
+    if n is not None and abs(n) >= 2 and abs(inv.real - n) < 1e-12 * abs(n) and num:
+        top = "*".join(num)
+        if n < 0:
+            top, n = f"-{top}" if len(num) == 1 else f"-({top})", -n
+        bottom = f"{n}" if not den else f"({n}*{'*'.join(den)})"
+        return _pretty_math(f"{top}/{bottom}")
+    text = _factored_text(fs.k, num, den)
+    if len(num) == 1 and not den and text == num[0] and text.startswith("(") and text.endswith(")") \
+            and "^" not in text:
+        text = text[1:-1]   # one plain factor: z + 1, not (z + 1)
+    return _pretty_math(text)
+
+
+def reduction_note(rational_map: cdx.RationalMap, a: complex) -> str:
+    """'Reduced: common factor (z − 1)² cancels → f = (z + 1)²/4, degree 2'
+    when P and Q share a factor (empty otherwise). The formula as typed is
+    never changed; this says what the engine analyses instead."""
+    red = rational_map.pq_reduction()
+    if red.failure:
+        return f"Not reduced: {red.failure}."
+    if red.kind == "none":
+        return ""
+    a = complex(a)
+    common = rational_map.pq_common_factor(a)
+    factor = " · ".join(factor_text(number_text(r.point), r.multiplicity) for r in common)
+    F = cdx.factored_form(rational_map, a)
+    where = ""
+    if red.kind == "moving":
+        where = f" (the factor moves with a; at a = {_a_text(a)})"
+    elif rational_map.has_parameter():
+        where = f" (at a = {_a_text(a)})"
+    return (f"Reduced: common factor {_pretty_math(factor) or 'of P and Q'} cancels{where} → "
+            f"f = {_reduced_text(F)}, degree {rational_map.degree(a)}")

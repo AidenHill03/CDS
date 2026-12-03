@@ -209,7 +209,8 @@ def text_and_display() -> None:
           f"Newton z³ − 1 (no parameter, no 'at a'): {plain_text(d.node)}")
 
     d = forms.form_display(from_expr("(z^2-1)/(z-1)"), 0j, "factored")
-    check("cancelled" in d.note and "(z−1)" in d.note and plain_text(d.node) == "(z + 1)",
+    check("cancels" in d.note and "(z − 1)" in d.note and "degree 1" in d.note
+          and plain_text(d.node) == "(z + 1)",
           f"cancellation reported: {d.note!r}")
 
     fs = forms.FactoredSpec("3", [("1", 2), ("-a", 1)], [("2", 1), ("i", 1), ("-i", 1)])

@@ -58,7 +58,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QPoint, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractScrollArea, QButtonGroup, QComboBox, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QMenu, QPushButton, QRadioButton, QVBoxLayout,
                                QWidget)
@@ -190,6 +190,15 @@ class EquationPanel(QWidget):
         self._warning_label.setProperty("role", "caption")
         self._warning_label.hide()
         left.addWidget(self._warning_label)
+
+        # P and Q share a factor: the formula stays as typed, and this says
+        # what the engine analyses instead (forms.reduction_note).
+        self._reduction_label = QLabel()
+        self._reduction_label.setWordWrap(True)
+        self._reduction_label.setProperty("role", "caption")
+        self._reduction_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._reduction_label.hide()
+        left.addWidget(self._reduction_label)
 
         undo_text = controls.key_sequence_label(controls.key_sequences("app.undo")[0])
         self._hint_label = QLabel(f"Press Return to apply · {undo_text} undoes")
@@ -352,8 +361,21 @@ class EquationPanel(QWidget):
         if self._form != "expression":
             self._form_timer.start()
 
+    def reduction_text(self) -> str:
+        """The common-factor note currently shown (empty when none)."""
+        return self._reduction_label.text() if self._reduction_label.isVisibleTo(self) else ""
+
+    def _refresh_reduction(self) -> None:
+        try:
+            note = forms.reduction_note(self.session.map, self.session.param)
+        except (ValueError, RuntimeError):
+            note = ""
+        self._reduction_label.setText(note)
+        self._reduction_label.setVisible(bool(note))
+
     def refresh_forms(self) -> None:
         self._form_timer.stop()
+        self._refresh_reduction()
         expression = self._form == "expression"
         self._preview.setVisible(expression)
         self._form_view.setVisible(not expression)

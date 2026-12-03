@@ -217,6 +217,18 @@ def main() -> None:
     check(not panel3._undo_button.isEnabled() and not panel3._redo_button.isEnabled(),
           "refresh_from_session clears undo/redo history -- it spans an unrelated map now")
 
+    # ---- a common factor of P and Q: the formula stays as typed, a note says so -------
+    print("\ncommon factor note:")
+    session4 = Session()
+    panel4 = EquationPanel(session4, lambda: None)
+    check(panel4.reduction_text() == "", "no note for a map without a common factor")
+    panel4._formula_edit.setText("((z^2-1)/(2*z-2))^2")
+    panel4._apply()
+    note = panel4.reduction_text()
+    check(note.startswith("Reduced:") and "(z − 1)²" in note and "degree 2" in note
+          and panel4._formula_edit.text() == "((z^2-1)/(2*z-2))^2",
+          f"Reduced note shown, formula kept as typed: {note!r}")
+
     print(f"\n{'=' * 60}")
     if failures:
         print(f"{failures} check(s) FAILED")

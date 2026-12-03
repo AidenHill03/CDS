@@ -315,6 +315,24 @@ def main() -> None:
     panel3.set_found([])
     check(panel3._found_group.isHidden(), "clearing the found list hides the section again")
 
+    # ---- a common factor of P and Q is cancelled; a multiple fixed point is listed once --
+    print("\ncommon factor and multiple fixed points:")
+    red = Session()
+    red.map = cdx.RationalMap.from_expression("((z^2-1)/(2*z-2))^2", "", {}, "((z^2-1)/(2*z-2))^2")
+    red.param = 0j
+    panel4 = FactsPanel(red, lambda p: None, lambda p: None)
+    note = panel4.reduction_text()
+    check(note.startswith("Reduced:") and "(z − 1)²" in note and "degree 2" in note
+          and panel4._degree_label.text() == "2",
+          f"Facts shows the reduction and the reduced degree: {note!r}")
+    data = facts_to_dict(red, "julia", cdx.Viewport(0j, 2.0, 64))
+    fin = [f for f in data["fixed_points"] if all(map(math.isfinite, f["point"]))]
+    check(len(fin) == 1 and fin[0]["multiplicity"] == 2 and fin[0]["multiplier"] == [1.0, 0.0]
+          and fin[0]["classification"] == "parabolic, ×2",
+          f"the double fixed point at 1 is one row: parabolic, ×2, λ = 1 ({fin})")
+    check(FactsPanel(Session(), lambda p: None, lambda p: None).reduction_text() == "",
+          "no note for a map without a common factor")
+
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else 'SOME CHECKS FAILED'} "
           f"({failures} failure{'' if failures == 1 else 's'})")
     raise SystemExit(0 if failures == 0 else 1)

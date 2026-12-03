@@ -196,6 +196,13 @@ def test_routing() -> None:
           "CPU: Green's of a cubic (front() is not a label), a quartic (f' cubic), and a cubic whose "
           "other critical point is pre-fixed (the unicritical path's front())")
 
+    mv = routing.escape_plan(E("(z-a)*(z^2+a)/(z-a)"), 0j, vp4, st4, "parameter")
+    cst = routing.escape_plan(cdx.RationalMap.from_expression("((z^2-1)/(2*z-2))^2", "", {}, "c"),
+                              0j, vp4, st4, "julia")
+    check(not mv["ok"] and mv["reason"] == routing.COMMON_FACTOR_MOVES and cst["ok"],
+          "a common factor that moves with a: CPU, with the reason; a constant one is cancelled "
+          "once, so ((z^2-1)/(2z-2))^2 stays on the GPU")
+
     from app.settings import FIELD_SPECS, Settings
     spec = FIELD_SPECS["engine"]
     check(Settings().engine == "auto" and spec.choices == ("auto", "gpu32", "gpu64", "cpu"),
