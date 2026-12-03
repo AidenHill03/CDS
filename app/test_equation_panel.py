@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication
 
 import cdx
 from app.equation_panel import EquationPanel
+from app.mathdisplay import map_parameter_names, typeset_source
 from app.session import Session
 
 failures = 0
@@ -228,6 +229,75 @@ def main() -> None:
     check(note.startswith("Reduced:") and "(z − 1)²" in note and "degree 2" in note
           and panel4._formula_edit.text() == "((z^2-1)/(2*z-2))^2",
           f"Reduced note shown, formula kept as typed: {note!r}")
+
+    # ---- implicit multiplication (cdx/rational_parser.hpp) ----------------------------
+    print("\nimplicit multiplication:")
+    session5 = Session()
+    panel5 = EquationPanel(session5, lambda: None)
+    panel5._formula_edit.setText("3a z^2 + 2(z+1)")
+    panel5._live_preview.flush()
+    check(panel5._error_label.text() == "" and panel5._current_params == ["a"],
+          "'3a z^2 + 2(z+1)' parses live, with parameter a")
+    check(panel5._preview.plain_text() == "3az² + 2(z + 1)",
+          f"...and the preview typesets how it was read: {panel5._preview.plain_text()!r}")
+    panel5._apply()
+    z, a = 0.3 + 0.4j, -0.2 + 0.1j
+    check(abs(session5.map.eval(z, a) - (3 * a * z * z + 2 * (z + 1))) < 1e-12,
+          "Apply builds 3*a*z^2 + 2*(z+1)")
+    panel5._formula_edit.setText("cz^2")
+    check(panel5._current_params == ["c"], "'cz^2' is c times z^2 (parameter c)")
+
+    # A map whose parameter is named "ab" (an old save, or typed as ab*z):
+    # its own parameter names are declared in the editor, so "ab" stays one
+    # name, and "a" and "b" standing alone make it ambiguous.
+    session5.map = cdx.RationalMap.from_expression("ab*z^2 + 1", "ab", {}, "ab family")
+    panel5.refresh_from_session()
+    panel5._formula_edit.setText("abz^2 + 1")
+    check(panel5._current_params == ["ab"],
+          "with the map's own parameter 'ab' declared, 'abz^2' is ab*z^2")
+    panel5._live_preview.flush()
+    check(panel5._preview.node() == typeset_source(
+              "abz^2 + 1", ["ab"]),
+          "...and the preview reads it the same way")
+    panel5._formula_edit.setText("abz + a + b")
+    err = panel5._error_label.text()
+    check("ambiguous" in err and "ab*z" in err and "a*b*z" in err,
+          f"'abz + a + b' is refused, naming both readings: {err!r}")
+
+    print("\nthe Library is unchanged by implicit multiplication:")
+    from app.session import default_library
+    lib = default_library()
+    same = []
+    for name in lib.names():
+        m = lib.find(name)
+        src = m.to_formula()
+        declared = map_parameter_names(m)
+        new = cdx.parse_rational_coefficients(src, {"a": 0.3 - 0.2j}, declared)
+        old = cdx.parse_rational_coefficients(src, {"a": 0.3 - 0.2j}, implicit_multiplication=False)
+        again = cdx.RationalMap.deserialize(m.serialize())
+        same.append(new == old and cdx.parse_rational_parameters(src, declared)
+                    == cdx.parse_rational_parameters(src, implicit_multiplication=False)
+                    and all(again.eval(w, 0.1 + 0.2j) == m.eval(w, 0.1 + 0.2j)
+                            for w in (0.37 + 0.21j, -1.1 + 0.4j)))
+    check(len(same) >= 10 and all(same),
+          f"every Library expression ({len(same)}) parses to exactly the same P/Q and parameters "
+          "as the pre-1.0 grammar, and round-trips through save/load")
+
+    print("\nsaved families:")
+    legacy_save = "map old\npq ab*z^2 + 1\nend\n"
+    old_map = cdx.RationalMap.deserialize(legacy_save)
+    check(old_map.pq_active_param == "ab" and abs(old_map.eval(0.5, 2) - 1.5) < 1e-12,
+          "an old 'pq' save line is read with the grammar it was written in (ab one parameter)")
+    m2 = cdx.RationalMap.from_expression("ab*z^2 + c", "ab", {"c": 1 + 0j}, "two")
+    back = cdx.RationalMap.deserialize(m2.serialize())
+    check(back.pq_active_param == "ab" and back.pq_fixed_params == {"c": 1 + 0j}
+          and back.eval(0.5, 2) == m2.eval(0.5, 2),
+          "a saved family with a multi-letter parameter loads as before (its names are declared)")
+    m3 = cdx.RationalMap.from_expression("cz^2 + 1", "", {}, "implicit")
+    back3 = cdx.RationalMap.deserialize(m3.serialize())
+    check(back3.to_formula() == "cz^2 + 1" and back3.pq_active_param == "c"
+          and back3.eval(0.5, 2) == m3.eval(0.5, 2),
+          "a family typed with implicit multiplication saves and loads as typed")
 
     print(f"\n{'=' * 60}")
     if failures:

@@ -9,7 +9,19 @@ or click the parameter plane.</p>
 to open the editor. Type a formula and press Return. If it does not parse, the error appears under
 the field and the map is left as it was. <b>Undo</b> and <b>Redo</b> step through your edits
 (also in the Edit menu).</p>
-<p>Any name other than <i>z</i> is a parameter. The table on the right lists them: the
+<h3>Writing formulas</h3>
+<p>Operators are + − * / and ^ (an integer power), with parentheses. A product can be written
+without the *: <code>2z^3</code>, <code>cz</code>, <code>3a z^2</code>, <code>2(z+1)</code>,
+<code>(z+1)(z-1)</code>, <code>a(z+1)</code>. Writing factors side by side means exactly the same
+as *, so powers bind tighter: <code>2z^3</code> is 2·z³, and (2z)³ needs its brackets.</p>
+<p>A run of letters is split into names, longest first: a Greek name such as <code>lambda</code>
+or <code>alpha</code>, or a parameter the map already has, stays whole; otherwise each letter is
+its own name, so <code>abz</code> is a·b·z. A name followed by ( is a function only when it is one
+(<code>d</code>, the special polynomials); otherwise it multiplies. If a run can be read two ways
+(a parameter <code>ab</code> and also <code>a</code> and <code>b</code>), the editor refuses it and
+names both readings; write the * you mean. The typeset preview under the field shows how the formula was
+read.</p>
+<p>Any name other than <i>z</i> (and <i>i</i>) is a parameter. The table on the right lists them: the
 <b>On plane</b> radio chooses the one the parameter plane sweeps (its value is the one in the
 header bar), and the others get a fixed value of their own.</p>
 <p><b>Add pole</b> and <b>Add zero</b> multiply the current map by a pole or a zero at the point

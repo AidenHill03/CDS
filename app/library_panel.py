@@ -68,7 +68,8 @@ from app import popups, theme
 from app.family_views import parameter_view_for
 from app.session import PARAMETER_PLANE_MODES, PRESET_FAMILY_NAMES
 from app.settings import preview_path_for
-from app.mathdisplay import DisplayParseError, FormulaView, parse_display, plain_text
+from app.mathdisplay import (DisplayParseError, FormulaView, map_parameter_names, parse_display,
+                             plain_text)
 from app.widgets import more_icon
 
 # Matches self._list.setIconSize below -- a saved family's sidecar preview
@@ -237,11 +238,11 @@ def built_form_text(entry) -> str:
     return "built from zeros & poles" if spec.form == "factored" else "built from poles & residues"
 
 
-def _plain_formula(formula: str) -> str:
+def _plain_formula(formula: str, declared=()) -> str:
     """The formula as linear Unicode (H₅(z), z²) for search -- so typing what
     the typeset display shows finds it."""
     try:
-        return plain_text(parse_display(formula))
+        return plain_text(parse_display(formula, declared))
     except DisplayParseError:
         return formula
 
@@ -253,7 +254,7 @@ class LibraryRow(QWidget):
     """One list row: loaded dot, thumbnail, name, formula, and a ⋯ menu."""
 
     def __init__(self, name: str, formula: str, icon: QIcon, is_preset: bool,
-                 parent: QWidget | None = None):
+                 parent: QWidget | None = None, declared=()):
         super().__init__(parent)
         self.name = name
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
@@ -276,7 +277,7 @@ class LibraryRow(QWidget):
         # in a tooltip).
         self.formula_view = FormulaView(self, compact=True, px=12, height=20, color_role="muted")
         self.formula_view.set_empty_text("(empty map)")
-        self.formula_view.set_source(formula)
+        self.formula_view.set_source(formula, declared)
         text.addWidget(self.name_label)
         text.addWidget(self.formula_view)
         layout.addLayout(text, 1)
@@ -452,7 +453,8 @@ class LibraryPanel(QWidget):
                 item.setToolTip("Double-click or press Return to load")
                 self._list.addItem(item)
                 row = LibraryRow(name, entry.to_formula() if entry is not None else "", icon,
-                                 name in PRESET_FAMILY_NAMES)
+                                 name in PRESET_FAMILY_NAMES,
+                                 declared=map_parameter_names(entry))
                 row.menu = self._row_menu(name)
                 row.set_loaded(name == self._loaded_name)
                 self._list.setItemWidget(item, row)
@@ -538,7 +540,7 @@ class LibraryPanel(QWidget):
                 continue
             entry = self.session.library.find(name)
             formula = entry.to_formula() if entry is not None else ""
-            haystack = f"{name} {formula} {_plain_formula(formula)}".lower()
+            haystack = f"{name} {formula} {_plain_formula(formula, map_parameter_names(entry))}".lower()
             hidden = bool(needle) and needle not in haystack
             item.setHidden(hidden)
             section_has_visible = section_has_visible or not hidden
@@ -605,7 +607,7 @@ class LibraryPanel(QWidget):
             formula = entry.to_formula() if entry is not None else ""
             built = built_form_text(entry)
             self._formula_label.setText(f"{name} · {built}:" if built else f"{name}:")
-            self._formula_view.set_source(formula)
+            self._formula_view.set_source(formula, map_parameter_names(entry))
             self._formula_view.setToolTip(formula)
             self._notes_edit.setPlainText(entry.notes if entry is not None else "")
             self._notes_edit.setReadOnly(name in PRESET_FAMILY_NAMES)

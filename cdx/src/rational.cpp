@@ -593,7 +593,13 @@ RationalMap RationalMap::from_expression(const std::string& source, const std::s
                                          std::string name) {
     CanonicalRational cr;
     std::string error;
-    if (!parse_rational(source, cr, error)) {
+    // The caller's own parameter names are declared: a multi-letter one
+    // ("ab", from a saved family or the parameter table) stays one name
+    // under implicit multiplication instead of splitting into a*b.
+    ParseOptions options;
+    if (!active_param.empty()) options.declared.push_back(active_param);
+    for (const auto& kv : fixed_values) options.declared.push_back(kv.first);
+    if (!parse_rational(source, cr, error, options)) {
         throw std::invalid_argument("RationalMap::from_expression: " + error);
     }
 
@@ -2285,7 +2291,11 @@ bool RationalMap::deserialize(const std::string& text, RationalMap& out,
             if (!src.empty() && src[0] == ' ') src.erase(0, 1);
             CanonicalRational cr;
             std::string parse_error;
-            if (!parse_rational(src, cr, parse_error)) {
+            // The pre-pq2 format predates implicit multiplication: parse it
+            // with the grammar it was written in.
+            ParseOptions legacy;
+            legacy.implicit_multiplication = false;
+            if (!parse_rational(src, cr, parse_error, legacy)) {
                 error = "malformed pq line ('" + src + "'): " + parse_error;
                 return false;
             }

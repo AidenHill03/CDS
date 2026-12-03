@@ -66,7 +66,7 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QButtonGroup, QComboBox, QGr
 import cdx
 from app import controls, forms, theme
 from app.complex_field import ComplexField
-from app.mathdisplay import FormulaView, LivePreview
+from app.mathdisplay import FormulaView, LivePreview, map_parameter_names
 from app.widgets import Segment, SegmentedControl
 
 PREVIEW_PX = 18         # the live preview's base size (full-size typesetting)
@@ -147,6 +147,7 @@ class EquationPanel(QWidget):
         # SandboxWindow keeps the dock at least that tall (see
         # minimum_height_with_preview).
         self._preview = FormulaView(compact=False, fit=True, px=PREVIEW_PX)
+        self._declared: list[str] = []   # the map's parameter names (see _refresh_all)
         self._preview.setAccessibleName("Formula preview")
         left.addWidget(self._preview)
         # The factored / partial-fraction display (app.forms), in the
@@ -572,6 +573,12 @@ class EquationPanel(QWidget):
         self._formula_edit.blockSignals(True)
         self._formula_edit.setText(self.session.map.to_formula())
         self._formula_edit.blockSignals(False)
+        # The map's own parameter names are declared for everything typed
+        # here: a multi-letter one ("ab") stays one name under implicit
+        # multiplication -- the same names from_expression declares when
+        # the edit is applied (active + fixed, from the parameter table).
+        self._declared = map_parameter_names(self.session.map)
+        self._preview.set_declared(self._declared)
         self._live_preview.set_now(self.session.map.to_formula())
         theme.set_invalid(self._formula_edit, False)
 
@@ -593,7 +600,7 @@ class EquationPanel(QWidget):
             # most one parameter -- from_expression's own auto-active rule
             # applies without needing a fixed-value entry for anything).
             try:
-                params = cdx.parse_rational_parameters(self.session.map.to_formula())
+                params = cdx.parse_rational_parameters(self.session.map.to_formula(), self._declared)
             except ValueError:
                 params = []
             active = params[0] if len(params) == 1 else ""
@@ -603,7 +610,8 @@ class EquationPanel(QWidget):
         self._rebuild_param_ui(active, fixed)
         self._error_label.setText("")
         try:
-            self._set_warnings(list(cdx.parse_rational_info(self.session.map.to_formula())["warnings"]))
+            self._set_warnings(list(cdx.parse_rational_info(self.session.map.to_formula(),
+                                                            self._declared)["warnings"]))
         except ValueError:
             self._set_warnings([])
         self._undo_button.setEnabled(bool(self._undo_stack))
@@ -654,7 +662,7 @@ class EquationPanel(QWidget):
     def _on_formula_text_changed(self, text: str) -> None:
         self._live_preview.text_changed(text)
         try:
-            info = cdx.parse_rational_info(text)
+            info = cdx.parse_rational_info(text, self._declared)
         except ValueError as e:
             theme.set_invalid(self._formula_edit, True)
             self._error_label.setText(str(e))

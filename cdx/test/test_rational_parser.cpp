@@ -181,6 +181,41 @@ void oracle_check(const std::string& source, const std::vector<std::string>& exp
           "at every usable sample point");
 }
 
+// True iff `a` and `b` parse (with `declared`) to the same parameters and
+// the same map: canonical P/Q agree at random (z, params) sample points.
+bool same_map(const std::string& a, const std::string& b,
+              const std::vector<std::string>& declared = {}) {
+    CanonicalRational ca, cb;
+    std::string ea, eb;
+    ParseOptions o;
+    o.declared = declared;
+    if (!parse_rational(a, ca, ea, o) || !parse_rational(b, cb, eb, o)) {
+        std::printf("    parse error: %s%s\n", ea.c_str(), eb.c_str());
+        return false;
+    }
+    if (ca.parameters != cb.parameters) return false;
+    std::mt19937 rng(777);
+    std::uniform_real_distribution<double> unif(-2.0, 2.0);
+    for (int k = 0; k < 50; ++k) {
+        const Cplx z{unif(rng), unif(rng)};
+        std::map<std::string, Cplx> params;
+        for (const auto& name : ca.parameters) params[name] = Cplx(unif(rng), unif(rng));
+        const Cplx va = ca.eval(z, params), vb = cb.eval(z, params);
+        if (!std::isfinite(std::abs(va)) || std::abs(va) > 1e8) continue;
+        if (!close(va, vb, 1e-9)) return false;
+    }
+    return true;
+}
+
+bool parse_error(const std::string& src, std::string& error,
+                 const std::vector<std::string>& declared = {}) {
+    CanonicalRational cr;
+    ParseOptions o;
+    o.declared = declared;
+    error.clear();
+    return !parse_rational(src, cr, error, o);
+}
+
 }  // namespace
 
 int main() {
@@ -253,7 +288,15 @@ int main() {
         check(!parse_rational("exp(a*z)", cr, error), "exp(...) is rejected");
         check(!parse_rational("sqrt(z)", cr, error), "sqrt(...) is rejected (also transcendental here)");
 
-        check(!parse_rational("foo(z)", cr, error), "an unrecognized function call is rejected");
+        // An unrecognized name before '(' is a product under implicit
+        // multiplication (f*o*o*(z), checked in the implicit-multiplication
+        // section below); with it off -- the pre-1.0 grammar, still used for
+        // old save files -- it is rejected, with a DIFFERENT message than
+        // the transcendental case.
+        ParseOptions legacy;
+        legacy.implicit_multiplication = false;
+        check(!parse_rational("foo(z)", cr, error, legacy),
+              "an unrecognized function call is rejected (implicit multiplication off)");
         check(error.find("transcendental") == std::string::npos,
               "...with a DIFFERENT message than the transcendental case (not a rational map "
               "vs not a supported construct at all)");
@@ -270,6 +313,66 @@ int main() {
         check(!parse_rational("z # a", cr, error), "an unexpected character is rejected");
 
         check(!parse_rational("5/(z-z)", cr, error), "a literal zero denominator is rejected");
+    }
+
+    // ---- implicit multiplication (rational_parser.hpp, IMPLICIT MULTIPLICATION) --
+    std::printf("\nimplicit multiplication:\n");
+    {
+        const std::pair<const char*, const char*> same[] = {
+            {"cz", "c*z"}, {"2z^3", "2*z^3"}, {"4a", "4*a"}, {"2(z+1)", "2*(z+1)"},
+            {"(z+1)(z-1)", "(z+1)*(z-1)"}, {"a(z+1)", "a*(z+1)"}, {"3a z^2", "3*a*z^2"},
+            {"az", "a*z"}, {"cz^2", "c*z^2"}, {"1/2z", "(1/2)*z"}, {"z^2(z-1)", "z^2*(z-1)"},
+            {"2iz", "2i*z"}, {"lambda z^2", "lambda*z^2"}, {"zlambda", "z*lambda"},
+            {"ad(z^3)", "a*d(z^3)"}, {"2hermite(3,z)", "2*hermite(3,z)"}, {"foo(z)", "f*o*o*(z)"},
+            {"z^2 + c", "z^2 + c"},
+        };
+        for (const auto& [implicit, explicit_] : same) {
+            const std::string what = std::string(implicit) + " = " + explicit_;
+            check(same_map(implicit, explicit_), what.c_str());
+        }
+        check(!same_map("2z^3", "(2z)^3"), "2z^3 is 2*z^3, not (2z)^3: powers bind tighter");
+        check(same_map("(2z)^3", "8*z^3"), "...and (2z)^3 is 8z^3");
+        check(same_map("cz^2", "c*(z^2)") && !same_map("cz^2", "(c*z)^2"),
+              "cz^2 is c*z^2, not (cz)^2");
+
+        CanonicalRational cr;
+        std::string error;
+        check(parse_rational("abz + 1", cr, error) &&
+              cr.parameters == std::vector<std::string>({"a", "b"}),
+              "an undeclared run of letters splits into single letters (abz: a, b)");
+        ParseOptions ab;
+        ab.declared = {"ab"};
+        check(parse_rational("abz + 1", cr, error, ab) &&
+              cr.parameters == std::vector<std::string>({"ab"}),
+              "a declared multi-letter parameter is kept whole (abz with ab declared: ab*z)");
+        check(same_map("abz", "ab*z", {"ab"}), "...and means ab*z");
+
+        check(parse_error("abz", error, {"ab", "a", "b"}) &&
+              error.find("ambiguous") != std::string::npos &&
+              error.find("ab*z") != std::string::npos && error.find("a*b*z") != std::string::npos,
+              "parameters ab, a and b declared: 'abz' is refused, naming both readings "
+              "(ab*z and a*b*z)");
+        std::printf("    %s\n", error.c_str());
+        check(parse_error("ab*z + a + b", error, {"ab"}) && error.find("a*b") != std::string::npos,
+              "a and b standing alone elsewhere in the source count as in use: 'ab' is refused");
+        check(parse_error("lambda + l + a + m + b + d", error) &&
+              error.find("lambda") != std::string::npos && error.find("l*a*m*b*d*a") != std::string::npos,
+              "the same for a Greek name whose letters are all in use");
+        check(!parse_error("lambda*z + a", error), "...but not when only some are");
+
+        check(parse_error("zsin(z)", error) && error.find("transcendental") != std::string::npos,
+              "a function name at the end of a run before '(' is a call: zsin(z) is z*sin(z), "
+              "and sin is rejected");
+        check(parse_error("2z 3", error), "a digit after a factor is not a juxtaposition");
+        check(parse_rational("a1z", cr, error) &&
+              cr.parameters == std::vector<std::string>({"a1z"}),
+              "a run with a digit is one name, as before (a1z)");
+
+        ParseOptions legacy;
+        legacy.implicit_multiplication = false;
+        check(!parse_rational("2z", cr, error, legacy) && parse_rational("ab*z", cr, error, legacy) &&
+              cr.parameters == std::vector<std::string>({"ab"}),
+              "implicit_multiplication off is the pre-1.0 grammar (2z an error, ab one name)");
     }
 
     std::printf("\n%s (%d failure%s)\n",

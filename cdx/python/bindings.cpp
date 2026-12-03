@@ -92,6 +92,13 @@ private:
     std::atomic<bool> flag_{false};
 };
 
+ParseOptions parse_options(const std::vector<std::string>& declared, bool implicit) {
+    ParseOptions o;
+    o.declared = declared;
+    o.implicit_multiplication = implicit;
+    return o;
+}
+
 // Targets mode: a list of (value, match) pairs from Python. value is an
 // expression in a, or "inf" / "∞" (also "infinity"); match is "converges"
 // (default, also "converges to") or "lands" ("lands on").
@@ -579,12 +586,16 @@ PYBIND11_MODULE(cdx, m) {
         });
 
     // ---- rational-expression parser (Stage 1 of the P/Q milestone) -----------
-    m.def("parse_rational_parameters", [](const std::string& source) {
+    m.def("parse_rational_parameters", [](const std::string& source,
+                                          const std::vector<std::string>& declared,
+                                          bool implicit) {
               CanonicalRational cr;
               std::string error;
-              if (!parse_rational(source, cr, error)) throw std::invalid_argument(error);
+              if (!parse_rational(source, cr, error, parse_options(declared, implicit)))
+                  throw std::invalid_argument(error);
               return cr.parameters;
-          }, py::arg("source"),
+          }, py::arg("source"), py::arg("declared") = std::vector<std::string>{},
+          py::arg("implicit_multiplication") = true,
           "Validates `source` as a RATIONAL expression (+ - * / integer-^ "
           "parens unary-minus z i numbers and named parameters -- no "
           "transcendental functions) and returns its parameter names, "
@@ -594,19 +605,24 @@ PYBIND11_MODULE(cdx, m) {
           "non-integer/non-literal exponent, ...) if `source` is not valid "
           "-- the SAME validation RationalMap.from_expression itself uses "
           "when actually building a map, exposed standalone for live-typing "
-          "feedback before committing to that.");
+          "feedback before committing to that. `declared`: parameter names "
+          "already known (kept whole by implicit multiplication, see "
+          "rational_parser.hpp); implicit_multiplication=False is the "
+          "pre-1.0 grammar.");
 
-    m.def("parse_rational_info", [](const std::string& source) {
+    m.def("parse_rational_info", [](const std::string& source,
+                                    const std::vector<std::string>& declared) {
               CanonicalRational cr;
               std::string error;
-              if (!parse_rational(source, cr, error)) throw std::invalid_argument(error);
+              if (!parse_rational(source, cr, error, parse_options(declared, true)))
+                  throw std::invalid_argument(error);
               py::dict d;
               d["parameters"] = cr.parameters;
               d["warnings"] = cr.warnings;
               d["degree_p"] = static_cast<int>(cr.P.coeffs.size()) - 1;
               d["degree_q"] = static_cast<int>(cr.Q.coeffs.size()) - 1;
               return d;
-          }, py::arg("source"),
+          }, py::arg("source"), py::arg("declared") = std::vector<std::string>{},
           "Like parse_rational_parameters, but returns a dict: 'parameters', "
           "'warnings' (non-fatal parse notes, e.g. a special polynomial of "
           "degree above 25), and the STRUCTURAL degrees 'degree_p'/'degree_q' "
@@ -614,18 +630,25 @@ PYBIND11_MODULE(cdx, m) {
           "polynomial; no common-factor cancellation).");
 
     m.def("parse_rational_coefficients",
-          [](const std::string& source, const std::map<std::string, Cplx>& params) {
+          [](const std::string& source, const std::map<std::string, Cplx>& params,
+             const std::vector<std::string>& declared, bool implicit) {
               CanonicalRational cr;
               std::string error;
-              if (!parse_rational(source, cr, error)) throw std::invalid_argument(error);
+              if (!parse_rational(source, cr, error, parse_options(declared, implicit)))
+                  throw std::invalid_argument(error);
               std::vector<Cplx> P, Q;
               for (const auto& c : cr.P.coeffs) P.push_back(c->eval(params));
               for (const auto& c : cr.Q.coeffs) Q.push_back(c->eval(params));
               return py::make_tuple(P, Q);
           }, py::arg("source"), py::arg("params") = std::map<std::string, Cplx>{},
+          py::arg("declared") = std::vector<std::string>{}, py::arg("implicit_multiplication") = true,
           "(P, Q): the canonical numerator and denominator coefficients "
           "(ascending powers of z), each evaluated with `params` bound "
           "(unbound parameters evaluate as 0). For tests and diagnostics.");
+
+    m.def("implicit_word_names", []() { return implicit_word_names(); },
+          "The multi-letter names implicit multiplication keeps whole without "
+          "being declared (the Greek letter names).");
 
     // ---- ComposedMap (cdx/composed.hpp) ----------------------------------------
     py::class_<ComposedStage>(m, "ComposedStage")

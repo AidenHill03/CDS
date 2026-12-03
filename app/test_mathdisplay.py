@@ -88,6 +88,16 @@ EDGE_CASES = [
     "d(d(d(d(z^5))))", "d(hermite(3, 2*z))", "alpha*beta + gamma1", "ab*z", "pi*e",
     "(z^2 + 1)/(z^2 - 1)", "z^-1", "z^-(1)", "z ^ 2 * a", "a b", "2 3", "z^2 +- a",
     KIM, HALLEY_L4, NEWTON_H5, GEN_LAGUERRE,
+    # implicit multiplication
+    "cz", "2z^3", "(2z)^3", "4a", "2(z+1)", "(z+1)(z-1)", "a(z+1)", "3a z^2", "cz^2", "1/2z",
+    "abz", "lambda z^2", "zlambda", "zsin(z)", "ad(z^3)", "2hermite(3,z)", "a1z", "z^2(z-1)",
+    "lambda + l + a + m + b + d", "pi + p", "2iz", "z 2", "aH(2,z)", "He(3,z)He(2,z)",
+]
+
+# (source, declared parameters): parity when the caller declares names.
+DECLARED_CASES = [
+    ("abz", ["ab"]), ("abz", ["ab", "a", "b"]), ("ab*z + a + b", ["ab"]), ("abz + c", ["a"]),
+    ("xyz^2", ["xy"]), ("xyz^2", ["yz"]), ("lam z", ["l", "a", "m"]),
 ]
 
 
@@ -232,6 +242,38 @@ def main() -> None:
     check(not leaked, "nothing cdx rejects displays" + (f": {leaked[:5]}" if leaked else ""))
     check(not odd, "the display parser alone rejects everything cdx rejects except algebraic cases"
           + (f": {odd[:5]}" if odd else ""))
+
+    print("\nimplicit multiplication:")
+    import cdx
+    check(set(cdx.implicit_word_names()) == set(md.WORDS) == set(md.GREEK),
+          "the words a run of letters keeps whole are the same in cdx and here (the Greek names)")
+    agree = []
+    for src, declared in DECLARED_CASES:
+        err = md.cdx_error(src, declared)
+        try:
+            md.parse_display(src, declared)
+            py_err = None
+        except md.DisplayParseError as e:
+            py_err = str(e)
+        if (err is None) != (py_err is None) or (err and py_err and err != py_err):
+            agree.append(f"{src!r} {declared}: cdx {err!r} / display {py_err!r}")
+    check(not agree, "with declared parameter names, the display parser accepts and rejects "
+          "exactly as cdx, with the same message" + (f": {agree}" if agree else ""))
+    err = md.cdx_error("abz", ["ab", "a", "b"])
+    check(err is not None and "ab*z" in err and "a*b*z" in err,
+          f"an ambiguous run names both readings: {err}")
+    for src, declared, want in [("cz^2", (), "cz²"), ("2z^3", (), "2z³"), ("(2z)^3", (), "(2z)³"),
+                                ("(z+1)(z-1)", (), "(z + 1)(z − 1)"), ("a(z+1)", (), "a(z + 1)"),
+                                ("3a z^2", (), "3az²"), ("1/2z", (), "(1/2)z"),
+                                ("lambda z", (), "λz")]:
+        got = md.plain_text(md.typeset_source(src, declared))
+        check(got == want, f"{src!r} is shown as it was read: {got!r}")
+    ab_split = md.typeset_source("abz")
+    ab_whole = md.typeset_source("abz", ["ab"])
+    check(ab_split == md.Bin("*", md.Bin("*", md.Var("a"), md.Var("b")), md.Var("z"))
+          and ab_whole == md.Bin("*", md.Var("ab"), md.Var("z"))
+          and md._split_name("ab")[2] is False and md._split_name("a")[2] is True,
+          "abz typesets as italic a·b·z; with ab declared, as upright 'ab' times z")
 
     # ---- conventions --------------------------------------------------------------------------
     print("\ndisplay conventions (plain-text rendering of the display AST):")

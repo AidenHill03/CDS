@@ -729,10 +729,11 @@ class MapChip(QPushButton):
         self._formula = ""
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
-    def set_map(self, name: str, formula: str) -> None:
+    def set_map(self, name: str, formula: str, declared=()) -> None:
+        """`declared`: the map's parameter names (mathdisplay.map_parameter_names)."""
         self.name_label.setText(name)
         self._formula = formula
-        if not self.formula_view.set_source(formula):
+        if not self.formula_view.set_source(formula, declared):
             # Not displayable (cdx rejects it -- not expected for a map that
             # exists): show nothing rather than a stale formula.
             self.formula_view.set_source("")
@@ -748,7 +749,8 @@ class MapChip(QPushButton):
     def event(self, e) -> bool:
         from app.mathdisplay import FormulaToolTip
         if e.type() == QEvent.Type.ToolTip and self._formula:
-            FormulaToolTip.show_for(self, e.globalPos(), self._formula, self.toolTip())
+            FormulaToolTip.show_for(self, e.globalPos(), self._formula, self.toolTip(),
+                                    self.formula_view.node())
             return True
         if e.type() in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress):
             FormulaToolTip.hide_for(self)

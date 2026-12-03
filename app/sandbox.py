@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
 
 import cdx
 from app import controls, theme
+from app.mathdisplay import map_parameter_names
 from app.about_dialog import AboutDialog
 from app.color import (color_basin, color_escape_time, color_parameter_basin,
                         color_parameter_period, color_scalar_field)
@@ -5722,7 +5723,7 @@ class SandboxWindow(QMainWindow):
             return
         chip = self.top_bar.map_chip
         display = self.map_display_name()
-        chip.set_map(display, self.session.map.to_formula())
+        chip.set_map(display, self.session.map.to_formula(), map_parameter_names(self.session.map))
         loaded = None if display == "custom" else display
         if loaded != self.library_panel.loaded_name():
             self.library_panel.set_loaded(loaded)   # the dot (and selection) follow the map

@@ -473,14 +473,46 @@ bool is_known_transcendental(const std::string& id) {
 // rule returns a Fraction instead of emitting bytecode, and parameter names
 // are collected into `params` as they're encountered.
 // -----------------------------------------------------------------------------
+bool is_function_name(const std::string& id) {
+    return id == "d" || is_special_name(id) || is_known_transcendental(id);
+}
+
+bool all_letters(const std::string& s, std::size_t from, std::size_t to) {
+    for (std::size_t k = from; k < to; ++k)
+        if (!ascii_alpha(s[k])) return false;
+    return to > from;
+}
+
 struct Parser {
     const std::string& src;
+    const ParseOptions& opts;
     std::size_t pos = 0;
     std::string err;
     std::set<std::string> params;
     std::vector<std::string> warnings;
+    // Implicit multiplication (see the header): multi-letter names a run of
+    // letters keeps whole, single letters in use (for the ambiguity check),
+    // and the not-yet-consumed names of a run already split (start -> end).
+    std::set<std::string> words;
+    std::set<char> in_use;
+    std::map<std::size_t, std::size_t> pending;
 
-    explicit Parser(const std::string& s) : src(s) {}
+    Parser(const std::string& s, const ParseOptions& o) : src(s), opts(o) {
+        for (const auto& w : implicit_word_names()) words.insert(w);
+        in_use = {'z', 'i', 'j'};
+        for (const auto& d : opts.declared) {
+            if (d.size() == 1 && ascii_alpha(d[0])) in_use.insert(d[0]);
+            else if (all_letters(d, 0, d.size())) words.insert(d);
+        }
+        // Letters standing alone anywhere in the source ("a" in "ab z + a").
+        for (std::size_t k = 0; k < src.size();) {
+            if (!ascii_alpha(src[k])) { ++k; continue; }
+            std::size_t e = k;
+            while (e < src.size() && (ascii_alnum(src[e]) || src[e] == '_')) ++e;
+            if (e - k == 1) in_use.insert(src[k]);
+            k = e;
+        }
+    }
 
     void skip_ws() {
         while (pos < src.size() && ascii_space(src[pos])) ++pos;
@@ -531,11 +563,66 @@ struct Parser {
                 Fraction rhs;
                 if (!parse_factor(rhs)) return false;
                 acc = frac_div(acc, rhs);
+            } else if (opts.implicit_multiplication && (ascii_alpha(peek()) || peek() == '(')) {
+                // Juxtaposition: "2z", "cz", "2(z+1)", "(z+1)(z-1)" -- the
+                // precedence of '*', so "2z^3" is 2*(z^3).
+                Fraction rhs;
+                if (!parse_factor(rhs)) return false;
+                acc = frac_mul(acc, rhs);
             } else {
                 out = acc;
                 return true;
             }
         }
+    }
+
+    // Splits the run of letters [s, e) into names (see the header's
+    // IMPLICIT MULTIPLICATION) and records them in `pending`; false, with
+    // the error set, if a multi-letter word in it is ambiguous.
+    bool split_run(std::size_t s, std::size_t e) {
+        std::size_t after = e;
+        while (after < src.size() && ascii_space(src[after])) ++after;
+        const bool call_follows = after < src.size() && src[after] == '(';
+        std::vector<std::pair<std::size_t, std::size_t>> names;
+        std::vector<bool> is_word;
+        for (std::size_t p = s; p < e;) {
+            std::size_t best = 1;
+            bool word = false;
+            for (const auto& w : words) {
+                if (w.size() > best && p + w.size() <= e && src.compare(p, w.size(), w) == 0) {
+                    best = w.size();
+                    word = true;
+                }
+            }
+            if (call_follows && e - p > best && is_function_name(src.substr(p, e - p))) {
+                best = e - p;
+                word = false;
+            }
+            names.emplace_back(p, p + best);
+            is_word.push_back(word);
+            p += best;
+        }
+        for (std::size_t k = 0; k < names.size(); ++k) {
+            if (!is_word[k]) continue;
+            const auto [a, b] = names[k];
+            bool all_in_use = true;
+            for (std::size_t q = a; q < b; ++q) all_in_use = all_in_use && in_use.count(src[q]);
+            if (!all_in_use) continue;
+            std::string whole, split;
+            for (std::size_t m = 0; m < names.size(); ++m) {
+                const std::string name = src.substr(names[m].first, names[m].second - names[m].first);
+                std::string letters;
+                for (char ch : name) letters += (letters.empty() ? "" : "*") + std::string(1, ch);
+                whole += (m ? "*" : "") + name;
+                split += (m ? "*" : "") + (m == k ? letters : name);
+            }
+            pos = s;
+            return fail("'" + src.substr(s, e - s) + "' is ambiguous: it reads as " + whole +
+                        " (a parameter named '" + src.substr(a, b - a) + "') or as " + split +
+                        " -- write the one you mean with '*'");
+        }
+        for (const auto& [a, b] : names) pending[a] = b;
+        return true;
     }
 
     bool parse_factor(Fraction& out) {
@@ -608,8 +695,8 @@ struct Parser {
             const double v = std::strtod(start, &end);
             if (end == start) return fail("malformed number");
             pos += static_cast<std::size_t>(end - start);
-            // "<number>i"/"<number>j" shorthand for <number>*i -- the one
-            // exception to "no implicit multiplication", matching Expr.
+            // "<number>i"/"<number>j" shorthand for <number>*i, matching
+            // Expr (any other letter after a number is a juxtaposition).
             if (pos < src.size() && (src[pos] == 'i' || src[pos] == 'j')) {
                 ++pos;
                 out = frac_const(Cplx(0.0, v));
@@ -621,12 +708,26 @@ struct Parser {
 
         if (ascii_alpha(c)) {
             const std::size_t start = pos;
-            // '_' is scanned as part of an identifier only so the special-
-            // polynomial names (hermite_e, chebyshev_t, ...) can be
-            // recognized; a parameter name containing one is still
-            // rejected below, exactly as before.
-            while (pos < src.size() &&
-                   (ascii_alnum(src[pos]) || src[pos] == '_')) ++pos;
+            auto next = pending.find(start);
+            if (next == pending.end()) {
+                // A new run. '_' is scanned as part of an identifier only so
+                // the special-polynomial names (hermite_e, chebyshev_t, ...)
+                // can be recognized; a parameter name containing one is
+                // still rejected below. A run of letters only is split into
+                // names (implicit multiplication); one with a digit or '_'
+                // is a single name.
+                std::size_t end = pos;
+                while (end < src.size() && (ascii_alnum(src[end]) || src[end] == '_')) ++end;
+                if (opts.implicit_multiplication && all_letters(src, start, end)) {
+                    if (!split_run(start, end)) return false;
+                    next = pending.find(start);
+                } else {
+                    pending[start] = end;
+                    next = pending.find(start);
+                }
+            }
+            pos = next->second;
+            pending.erase(next);
             const std::string id = src.substr(start, pos - start);
 
             if (id == "z") { out = frac_z(); return true; }
@@ -645,9 +746,14 @@ struct Parser {
                                "rational maps only (P(z)/Q(z), polynomial numerator and "
                                "denominator)");
                 }
-                return fail("unknown function '" + id + "' -- the only functions in "
-                           "rational expressions are d(...) and the special polynomials "
-                           "(hermite, legendre, laguerre, chebyshev_t, ...)");
+                // Not a function: with implicit multiplication, a product
+                // ("a(z+1)"), handled as a parameter followed by a
+                // juxtaposition in parse_term.
+                if (!opts.implicit_multiplication) {
+                    return fail("unknown function '" + id + "' -- the only functions in "
+                               "rational expressions are d(...) and the special polynomials "
+                               "(hermite, legendre, laguerre, chebyshev_t, ...)");
+                }
             }
 
             if (id.find('_') != std::string::npos) {
@@ -773,8 +879,19 @@ Cplx CanonicalRational::eval(Cplx z, const std::map<std::string, Cplx>& params) 
     return P.eval(z, params) / Q.eval(z, params);
 }
 
-bool parse_rational(const std::string& source, CanonicalRational& out, std::string& error) {
-    Parser p(source);
+const std::vector<std::string>& implicit_word_names() {
+    static const std::vector<std::string> kWords = {
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+        "lambda", "lam", "mu", "nu", "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi",
+        "psi", "omega", "Gamma", "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma", "Phi", "Psi",
+        "Omega",
+    };
+    return kWords;
+}
+
+bool parse_rational(const std::string& source, CanonicalRational& out, std::string& error,
+                    const ParseOptions& options) {
+    Parser p(source, options);
     Fraction result;
     if (!p.parse_expr(result)) {
         error = p.err;
