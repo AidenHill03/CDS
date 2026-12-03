@@ -1,0 +1,52 @@
+<html><body>
+<h2>View modes</h2>
+<p>The window shows two planes. The <b>parameter plane</b> has one pixel per value of <i>a</i>
+and follows the critical orbits of f<sub>a</sub>; the <b>dynamical plane</b> has one pixel per
+starting point <i>z</i> for the current <i>a</i>. Click the parameter plane to choose <i>a</i>; the
+dynamical plane follows. The small label in each plane's corner names the plane and its mode
+(turn it off with <b>View ▸ Plane labels</b>).</p>
+<p><img src="img/view-modes.png" width="640"></p>
+<p>Everything is computed on the Riemann sphere: ∞ is an ordinary point, and its basin is one
+Fatou component among the others, not a separate “escaped” outcome. Closeness to an attractor is
+measured in the chordal metric.</p>
+<h3>Parameter plane</h3>
+<p><b>View ▸ Parameter plane</b> ($KEY_app_parameter_mode, in this order):</p>
+<ul>
+<li><b>Escape</b> — escape time of the critical orbit.</li>
+<li><b>Green's</b> — the escape-rate potential of the critical orbit.</li>
+<li><b>Period</b> — the period of the attracting cycle.</li>
+<li><b>Cycles</b> — how many attracting cycles there are.</li>
+<li><b>Targets</b> — which of your targets the seed's orbit reaches (<a href="guide:targets">Targets</a>).</li>
+<li><b>Lyapunov</b>, <b>L(a)</b>, <b>Bifurcation measure</b> — see
+<a href="guide:lyapunov">Lyapunov, L(a) and the bifurcation measure</a>.</li>
+</ul>
+<p>When a map has more than one free critical point, <b>Render ▸ Rendering settings… ▸ Parameter
+plane</b> chooses how their orbits combine: the slowest to escape or settle (the default), the
+fastest, or one numbered critical point (“per-critical”). With per-critical, dashed rays mark where
+the numbering of the critical points switches over — a labelling convention, not dynamics. A
+choice other than the default is shown in the corner label.</p>
+<h3>Dynamical plane</h3>
+<p><b>View ▸ Dynamical plane</b> ($KEY_app_dynamical_mode):</p>
+<ul>
+<li><b>Escape</b> — escape time of each starting point.</li>
+<li><b>Basins</b> — basins of attraction, coloured by attractor (∞ included), shaded by how fast
+the orbit converges.</li>
+<li><b>Green's</b> — the escape-rate potential G(z) = log|z<sub>n</sub>| / d<sup>n</sup>, taken
+at each point's own escape step n; points that do not escape have G = 0.</li>
+<li><b>Targets</b> and <b>Lyapunov</b> — as in the parameter plane, per starting point.</li>
+</ul>
+<h3>Couple and Single view</h3>
+<p><b>View ▸ Couple view</b> shows both planes side by side; drag the divider to give one more
+room. <b>View ▸ Single view</b> shows only the plane you last clicked. In Couple view a mode goes
+to the plane that already shows that kind of plane; in Single view it goes to the plane on screen.</p>
+<h3>Layers</h3>
+<p><b>View ▸ Layers</b> switches the overlays: critical points and their orbits, the seeded orbit,
+fixed points, attracting cycles, pre-images, the parameter marker and crosshair, and the points
+found with the <a href="guide:points">Points</a> menu. <b>View ▸ Facts</b> ($KEY_app_facts) opens
+the facts about this map at this <i>a</i>: its critical points, fixed points and attracting cycles.</p>
+<h3>Moving around</h3>
+<p>Drag to pan, scroll or pinch to zoom, Shift-drag to zoom into a box. <b>View ▸ Reset View</b>
+($KEY_app_reset_view) goes back to the plane's own framing. Zooming has a floor near 10<sup>−14</sup>
+of the coordinates in view: below it neighbouring pixels round to the same double-precision number,
+and a warning says so.</p>
+</body></html>

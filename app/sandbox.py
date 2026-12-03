@@ -89,6 +89,8 @@ from app.settings import (DEFAULT_PARAMETER_STRATEGY, ENGINE_CHOICES, Settings,
 from app.settings_panel import (COLORING_GROUPS, RENDERING_GROUPS, SETTINGS_APPLY_DEBOUNCE_MS,
                                 SettingsPanel)
 from app.version import PRODUCT_NAME
+from app.welcome import WelcomeDialog, should_show_welcome
+from app.guides import GUIDES, GuidesPanel
 from app.plane_frame import PlaneFrame
 from app.targets import TargetsConfig, color_targets, describe_pixel, legacy_preset
 from app.targets_panel import TargetsPanel
@@ -3901,14 +3903,20 @@ class SandboxWindow(QMainWindow):
         self.rendering_window = PopOutWindow("Rendering settings", "rendering",
                                              self.rendering_panel, self, s,
                                              default_size=QSize(460, 660))
+        # Wide enough for the Targets editor's table (it replaces the fields
+        # while the focused plane is in Targets mode).
         self.coloring_window = PopOutWindow("Coloring", "coloring", self.coloring_panel, self, s,
-                                            default_size=QSize(460, 620))
+                                            default_size=QSize(860, 560))
         self.orbit_window = PopOutWindow("Orbit", "orbit", self.orbit_panel, self, s, tool=True,
                                          scroll=False, default_size=QSize(600, 110))
+        self.guides_panel = GuidesPanel(self)
+        self.guides_window = PopOutWindow("Guides", "guides", self.guides_panel, self, s,
+                                          scroll=False, default_size=QSize(1000, 720))
         self.equation_popover = EquationPopover(self.equation_panel, self)
         self.popouts: dict[str, PopOutWindow] = {
             w.key: w for w in (self.facts_window, self.library_window, self.info_window,
-                               self.rendering_window, self.coloring_window, self.orbit_window)}
+                               self.rendering_window, self.coloring_window, self.orbit_window,
+                               self.guides_window)}
 
         # ---- the header bar: the only always-visible control --------------------------
         self.top_bar = TopBar(self)
@@ -4101,6 +4109,15 @@ class SandboxWindow(QMainWindow):
         # ---- Help ----
         # On macOS Qt moves "About <AppName>" into the application menu.
         self.help_menu = self.menuBar().addMenu("Help")
+        self.welcome_action = self.help_menu.addAction("Welcome")
+        self.welcome_action.triggered.connect(self.show_welcome)
+        self.welcome_dialog: WelcomeDialog | None = None
+        self.guides_menu = self.help_menu.addMenu("Guides")
+        self.guide_actions: dict[str, QAction] = {}
+        for key, title, _file in GUIDES:
+            action = self.guides_menu.addAction(title.replace("&", "&&"))
+            action.triggered.connect(lambda _c=False, k=key: self.show_guides(k))
+            self.guide_actions[key] = action
         self.about_action = self.help_menu.addAction(f"About {PRODUCT_NAME}")
         self.about_action.triggered.connect(self._show_about_dialog)
         # StandardKey.HelpContents (F1 on Windows, Cmd+? on macOS) plus F1.
@@ -4125,6 +4142,28 @@ class SandboxWindow(QMainWindow):
         self._sync_orbit_panel()
 
     # ---- menu helpers ------------------------------------------------------------------
+    def show_welcome(self) -> None:
+        """Help ▸ Welcome (and on startup, unless "Don't show again")."""
+        if self.welcome_dialog is None:
+            self.welcome_dialog = WelcomeDialog(self._layout_settings, self)
+            self.welcome_dialog.guides_requested.connect(self.show_guides)
+        self.welcome_dialog.show()
+        self.welcome_dialog.raise_()
+        self.welcome_dialog.activateWindow()
+
+    def show_guides(self, topic: str | None = None) -> None:
+        """Help ▸ Guides (the Welcome window's Guides… too)."""
+        self.guides_window.open()
+        if topic is not None:
+            self.guides_panel.show_topic(topic)
+
+    def maybe_show_welcome(self) -> bool:
+        """On startup: the Welcome window, unless the user said not to."""
+        if should_show_welcome(self._layout_settings):
+            self.show_welcome()
+            return True
+        return False
+
     def edit_equation(self) -> None:
         """Map ▸ Edit equation… / ⌘E / clicking f(z): the equation editor,
         under the header bar's f(z)."""
@@ -5905,6 +5944,7 @@ def main(extra_panels=()) -> None:
         window.add_panel(widget, title)   # placement: the widget's own `placement`, else a window
     app.aboutToQuit.connect(lambda: window.shutdown(drain_ms=3000))   # a quit needn't close the window
     window.show()
+    window.maybe_show_welcome()
     if os.environ.get("CDX_VERIFY_LAUNCH_SELFTEST"):
         # A packaged build "launching" only means something if a real
         # window came up -- process survival alone doesn't prove Qt's

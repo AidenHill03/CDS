@@ -1,0 +1,36 @@
+<html><body>
+<h2>Points</h2>
+<p>The <b>Points</b> menu finds special parameters on the parameter plane and marks points on the
+dynamical plane. Each finder opens a small dialog that starts from the current <i>a</i> (or z₀);
+change it if you like, then click <b>Find</b>. Finders run in the background and report in a
+message when they are done.</p>
+<p><img src="img/points.png" width="640"></p>
+<h3>Finding parameters</h3>
+<ul>
+<li><b>Find centre…</b> — Newton's method in <i>a</i>, from the start point, to the centre of a
+hyperbolic component of period n: a parameter where the critical point is periodic. n defaults to
+the period detected at the start point.</li>
+<li><b>Find bifurcation point…</b> — the point on the component's boundary where its cycle has
+multiplier e<sup>2πi p/q</sup>: the p/q bond point, or the root for p/q = 0/1. The component is the
+one the start point is in, or the last centre found.</li>
+<li><b>Mark all bond points (q ≤ $MARK_ALL_MAX_Q)</b> and <b>Trace component boundary</b> — the same
+for every p/q at once, or for the whole boundary curve |λ| = 1.</li>
+<li><b>Find Misiurewicz point…</b> — a parameter where the critical point is strictly
+pre-periodic: f<sup>k+p</sup>(c) = f<sup>k</sup>(c), with the pre-period k counted from the critical
+point itself.</li>
+</ul>
+<p>Each point found is listed in <a href="guide:modes">Facts</a> under “Found in the parameter plane”, with
+how certain it is, and drawn with a label on the plane. Click the label or the row to move <i>a</i>
+there. A point within chordal distance $DUPLICATE_CHORDAL of one already found is not added again.
+<b>Show found</b> shows or hides them all; <b>Clear found</b> forgets this family's points.</p>
+<h3>Pre-images</h3>
+<p><b>Pre-images…</b> marks every z with f<sup>n</sup>(z) equal to the source point (z₀ by
+default), for n = 1 … depth, up to depth $PREIMAGE_DEPTH_MAX and at most $PREIMAGE_MAX_POINTS points:
+rings at depth 1, fading dots deeper. Right-click a marked critical, fixed or cycle point on the
+dynamical plane for its own pre-images. <b>Clear pre-images</b> removes them.</p>
+<h3>Orbits</h3>
+<p>Click the dynamical plane to start an orbit there, then press Space to take a step
+(Shift+Space runs N steps). <b>Points ▸ Orbit…</b> opens a small window with the starting point
+z₀, <b>Step</b>, <b>Run N</b>, <b>Clear</b> and a readout of n, z<sub>n</sub> and where the orbit
+is going: an attracting fixed point or cycle (with its multiplier), and its Lyapunov exponent.</p>
+</body></html>

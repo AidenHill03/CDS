@@ -96,7 +96,9 @@ a = Analysis(
     binaries=[(str(cdx_extension), ".")],
     # Bundled OFL fonts (TTFs, the STIX Two Math OTF, licence texts), loaded at startup by
     # app.theme.load_fonts from <bundle>/app/resources/fonts.
-    datas=[(str(repo_root / "app" / "resources" / "fonts"), "app/resources/fonts")],
+    # Help ▸ Guides: the offline pages and their screenshots (app.guides).
+    datas=[(str(repo_root / "app" / "resources" / "fonts"), "app/resources/fonts"),
+           (str(repo_root / "app" / "resources" / "guides"), "app/resources/guides")],
     # The panel import in phoenix.py is inside a function; listed explicitly so
     # the module package and its kernel are collected however the analysis
     # treats that import.
