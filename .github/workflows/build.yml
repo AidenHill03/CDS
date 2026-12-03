@@ -305,6 +305,29 @@ jobs:
             exit 1
           fi
 
+      # Unsigned by Apple, but always ad-hoc signed: Apple Silicon will not
+      # run an unsigned executable at all, and Gatekeeper's "Open Anyway"
+      # needs a valid (if ad-hoc) signature. PyInstaller ad-hoc signs the
+      # bundle itself; sign it here if it ever did not, then require a
+      # valid ad-hoc signature over the whole bundle.
+      - name: Ad-hoc signature (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -e
+          APP="dist/Project Phoenix.app"
+          if ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
+            echo "bundle not validly signed; ad-hoc signing it"
+            codesign --force --deep --sign - "$APP"
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          INFO=$(codesign -dv "$APP" 2>&1)
+          echo "$INFO"
+          if ! echo "$INFO" | grep -q "Signature=adhoc"; then
+            echo "::error::Project Phoenix.app is not ad-hoc signed"
+            exit 1
+          fi
+
       # THE gate: a bundle that does not open is a failed build, full
       # stop -- not a warning, not a "known issue," a failed CI job. Runs
       # the packaged artifact's REAL default platform plugin (cocoa on
@@ -403,6 +426,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-notes.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -414,6 +441,9 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: release/*.zip
+          # First-launch instructions (unsigned builds), then GitHub's
+          # generated notes.
+          body_path: .github/release-notes.md
           draft: false
           prerelease: true
           generate_release_notes: true

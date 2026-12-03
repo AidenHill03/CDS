@@ -122,21 +122,30 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=cdx/build python -m modules.approximation.t
 
 ## Current state
 
-Done: C++ core (`renderer.hpp/cpp`) with Julia/parameter/basin/Green's modes,
-threaded, ~22× the original MATLAB. pybind11 bindings with zero-copy NumPy and
-GIL released during render. Expression evaluator (`expr.hpp/cpp`) for
-user-typed formulas. Term-based sandbox (`rational.hpp/cpp`) with poles as
-first-class editable objects, plus a serializable family library.
+1.0 (release candidate 1.0.0-rc.1). C++ core (`cdx/`): threaded renderer for
+every escape, potential, basin, period, cycle-count, targets, Lyapunov, L(a)
+and bifurcation-measure mode in both planes; rational maps parsed from typed
+formulas (`rational_parser`, implicit multiplication) and reduced by common
+factors; Aberth root-finding (`roots`) so every map gets its critical points,
+fixed points and attracting cycles; factored / partial-fraction forms and
+classical-polynomial builders; finders for centres, bond points, component
+boundaries, Misiurewicz points and pre-images (`detection`). pybind11
+bindings with zero-copy NumPy and the GIL released during render.
 GPU engine (`app/gpu/`, OpenGL 3.3 through Qt): Auto renders GPU float32
 and recomputes every pixel its error bound can't certify in float64 (GPU
 float64 only where that kernel passed its per-machine validation and beats
-the CPU), so the displayed image matches Engine=CPU. Every escape-type mode
-in both planes, including parameter planes whose critical points move with
-a in closed form (degree <= 3: `glsl._moving_core`). llvmpipe and other
+the CPU), so the displayed image matches Engine=CPU. llvmpipe and other
 software GL count as no GPU outside the tests.
+The 1.0 window (`app/sandbox.py`): two planes with a header bar and a 3 px
+render bar; Facts, Library and Info are pop-out windows (Window menu); ⌘K
+command box (`app/command_box.py`); orbit bar on the dynamical plane
+(`app/orbit_overlay.py`); Welcome and Help ▸ Guides rendered from
+`docs/guides/*.md`. Packaged by PyInstaller for macOS (arm64, x86-64; ad-hoc
+signed), Windows and Linux, each launch-tested in CI.
 
-Open: wiring `RationalMap` into `Renderer`; a complex polynomial root-finder
-(Durand–Kerner or Aberth) so custom maps get critical points and therefore
-parameter-plane rendering; dynamical data extraction.
+Open: the Approximation workspace (`modules/approximation/`) is built and
+tested but hidden for 1.0 (`app/features.py`); zoom past the double-precision
+floor (extended precision or perturbation); Developer ID signing and
+notarization.
 
 See ARCHITECTURE.md for layering rules

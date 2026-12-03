@@ -2,11 +2,9 @@
 ACCURATE capability/roadmap summary.
 
 The summary is deliberately re-derived from what has actually shipped
-(this file's own CAPABILITIES/ROADMAP constants), not copied from
-CLAUDE.md's "Current state" section, which describes an earlier snapshot
-of the project (pre-P5b/P5c) and would be actively misleading if reused
-verbatim here -- an About dialog that's wrong about what the app can do
-is worse than no About dialog at all.
+(this file's own CAPABILITIES/ROADMAP constants) for 1.0 -- an About
+dialog that's wrong about what the app can do is worse than no About
+dialog at all.
 """
 
 from __future__ import annotations
@@ -16,25 +14,27 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout, QW
 from app.version import AUTHOR, PRODUCT_NAME, VERSION
 
 CAPABILITIES = (
-    "Julia, parameter-plane, basin, and Green's-function rendering "
-    "(both the dynamical G_f(z) and the parameter-plane family "
-    "escape-rate function G_M(c))",
-    "A term-based rational-map editor -- poles as first-class objects, "
-    "live-edited with undo/redo",
-    "A family library: six built-in presets plus save/rename/delete for "
-    "your own",
+    "Parameter and dynamical planes of any rational map you type, on the "
+    "Riemann sphere: escape, Green's function, period, attracting cycles, "
+    "basins, targets, Lyapunov exponents, L(a) and the bifurcation measure",
+    "A formula editor with implicit multiplication, factored and "
+    "partial-fraction forms, and builders from classical polynomials, "
+    "zeros & poles, and poles & residues",
+    "Finders for centres, bond points, component boundaries, Misiurewicz "
+    "points and pre-images",
     "Dynamical facts (critical points, fixed points, attracting cycles) "
-    "with an inline Riemann-Hurwitz check",
-    "Critical-point overlay with optional forward-orbit tracing",
-    "Click-to-seed orbit tracking with attractor/cycle classification",
-    "A color pipeline with adjustable scaling, four palettes, basin "
-    "shading, and equipotential bands with contour lines",
+    "with a Riemann-Hurwitz check",
+    "Orbits seeded by a click, stepped and classified on the plane",
+    "A family library of presets and your own saved families",
+    "A GPU engine whose Auto mode matches the double-precision CPU "
+    "reference on screen",
 )
 
 ROADMAP = (
     "The simultaneous-approximation construction (Fisher-Hill-Lazebnik-"
-    "Thompson) this sandbox exists to support -- not yet started; see "
-    "ARCHITECTURE.md's own notes on what it will need.",
+    "Thompson) this sandbox exists to support: built and tested, hidden "
+    "in 1.0.",
+    "Deep zoom past the double-precision floor.",
 )
 
 
