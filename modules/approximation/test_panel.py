@@ -178,7 +178,16 @@ def main():
           and window.top_bar.workspace_switch.labels() == ["Explore", "Approximation"],
           "make_panel + add_panel register Approximation as a workspace next to Explore")
     import phoenix
-    check(len(phoenix._module_panels()) == 1, "phoenix.py finds the Approximation panel")
+    from app import features
+    check(features.APPROXIMATION_ENABLED is False and phoenix._module_panels() == [],
+          "1.0 hides Approximation: APPROXIMATION_ENABLED is False and phoenix.py attaches "
+          "nothing, so there is no Explore | Approximation switch")
+    plain = SandboxWindow()
+    check(plain.top_bar.workspace_switch.isHidden() and list(plain._workspace_keys) == ["explore"],
+          "...a window built without it has only Explore and no switch")
+    plain.close()
+    check(len(phoenix._module_panels(approximation_enabled=True)) == 1,
+          "with the flag on, phoenix.py finds the Approximation panel (the module is kept)")
 
     # Controls registry: the tab documents its own controls in the Info tab,
     # and each documented gesture does what it says on the Basins canvas.
