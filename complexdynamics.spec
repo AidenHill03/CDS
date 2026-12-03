@@ -96,8 +96,11 @@ a = Analysis(
     binaries=[(str(cdx_extension), ".")],
     # Bundled OFL fonts (TTFs, the STIX Two Math OTF, licence texts), loaded at startup by
     # app.theme.load_fonts from <bundle>/app/resources/fonts.
-    # Help ▸ Guides: the offline pages and their screenshots (app.guides).
+    # The default app icon (app.theme.app_icon sets it as the window icon at
+    # startup; the approved alternates under icons/approved are not shipped),
+    # and Help ▸ Guides' offline pages and screenshots (app.guides).
     datas=[(str(repo_root / "app" / "resources" / "fonts"), "app/resources/fonts"),
+           (str(repo_root / "app" / "resources" / "icons" / "default"), "app/resources/icons/default"),
            (str(repo_root / "app" / "resources" / "guides"), "app/resources/guides")],
     # The panel import in phoenix.py is inside a function; listed explicitly so
     # the module package and its kernel are collected however the analysis
@@ -222,6 +225,8 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    # Windows .exe icon (square, 16-256 px); ignored on other platforms.
+    icon=str(repo_root / "app" / "resources" / "icons" / "default" / "windows" / "icon.ico"),
 )
 
 coll = COLLECT(
@@ -242,7 +247,7 @@ if sys.platform == "darwin":
     app = BUNDLE(
         coll,
         name=f"{PRODUCT_NAME}.app",
-        icon=None,
+        icon=str(repo_root / "app" / "resources" / "icons" / "default" / "mac" / "icon.icns"),
         bundle_identifier="dev.complexdynamics.sandbox",
         info_plist={
             "CFBundleName": PRODUCT_NAME,
