@@ -472,6 +472,17 @@ QProgressBar#RenderBar {{
 }}
 QProgressBar#RenderBar::chunk {{ background: {c('teal')}; border-radius: 0; }}
 
+/* ---- the dynamical plane's orbit readout bar (app/orbit_overlay.py) ---- */
+QFrame[role="orbitOverlay"] {{
+    background: {c('overlay')}; border: 1px solid {c('border_strong')}; border-radius: 0;
+}}
+QFrame[role="orbitOverlay"] QLabel[role="readout"] {{ color: {c('text')}; font-size: {FONT_SIZE_SMALL}px; }}
+QFrame[role="orbitOverlay"] QPushButton {{ padding: 0 9px; min-height: 26px; font-size: {FONT_SIZE_SMALL}px; }}
+QFrame[role="orbitOverlay"] QLineEdit, QFrame[role="orbitOverlay"] QAbstractSpinBox {{
+    min-height: 26px; max-height: 26px; padding: 0 6px; background: {c('bg')};
+    font-size: {FONT_SIZE_SMALL}px;
+}}
+
 /* ---- artboard D: orbit strip, Layers popover, dock summary, toasts ---- */
 QFrame[role="orbitStrip"] {{
     background: {c('surface')}; border: 1px solid {c('border')};

@@ -3351,6 +3351,45 @@ def main() -> None:
     chips2 = window.image_view2.readout_chips()
     check(chips2[0] == ("z₀", "0.5500 − 0.3500i") and chips2[1][1].startswith("n 3"),
           "dynamical pane readout chips: z0, then n and the orbit's fate")
+
+    print("\nthe orbit overlay (the readout bar, editable on click):")
+    v2 = window.image_view2
+    ov = v2.orbit_overlay
+    QApplication.processEvents()
+    check(ov.isVisible() and ov.readout.text().startswith("z₀ 0.5500 − 0.3500i · n 3")
+          and not ov.is_expanded() and not ov.controls.isVisible(),
+          f"an orbit exists: the bar shows its readout, not yet editable ({ov.readout.text()!r})")
+    rect = v2._display_rect()
+    check(ov.geometry().left() >= rect.left() and ov.geometry().bottom() <= rect.bottom()
+          and ov.geometry().bottom() > rect.bottom() - 60,
+          "...at the bottom-left of the dynamical image")
+    check(not window.image_view.orbit_overlay.isVisible(), "the parameter plane has no orbit bar")
+    QTest.mouseClick(ov, Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+    check(ov.is_expanded() and ov.controls.isVisible() and ov.z0_field.value == complex(0.55, -0.35),
+          "a click makes it editable: z₀ (filled in), Step, N, Run N, Clear")
+    ov.step_button.click()
+    check(v2.orbit_tracker.state.n == 4 and "n 4" in ov.readout.text(), "Step steps the orbit")
+    ov.n_spin.setValue(5)
+    ov.run_button.click()
+    check(v2.orbit_tracker.state.n == 9, "Run N runs N steps")
+    ov.z0_field._line_edit.setText("0.1+0.2i")
+    ov.z0_field._on_editing_finished()
+    check(v2.orbit_tracker.state.z0 == complex(0.1, 0.2) and v2.orbit_tracker.state.n == 0,
+          "a new z₀ re-seeds the orbit there")
+    target = v2._complex_to_display_pixel(complex(-0.3, 0.4)).toPoint()
+    QTest.mouseClick(v2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target)
+    QApplication.processEvents()
+    check(not ov.is_expanded() and abs(v2.orbit_tracker.state.z0 - complex(-0.3, 0.4)) < 0.05,
+          "clicking the plane still seeds z₀ (and folds the bar back to the readout)")
+    QTest.mouseClick(ov, Qt.MouseButton.LeftButton)
+    ov.clear_button.click()
+    QTest.qWait(400)
+    check(v2.orbit_tracker.state is None and not ov.isVisible() and not ov.is_expanded(),
+          "Clear clears the orbit, and the bar fades out")
+    check(window.orbit_action in window.points_menu.actions(),
+          "Points ▸ Orbit… still has the full controls")
+    v2.seed_orbit(complex(0.55, -0.35))
     window.image_view2.clear_orbit()
     center = window.image_view.rect().center()
     check(window.image_view.cursor_readout_text(center).startswith("a = ")

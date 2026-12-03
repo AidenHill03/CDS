@@ -56,6 +56,7 @@ from app.color import (color_basin, color_escape_time, color_parameter_basin,
                         color_parameter_period, color_scalar_field)
 from app import command_box
 from app import detection
+from app.orbit_overlay import OrbitOverlay
 from app.complex_field import ComplexField
 from app.equation_panel import EquationPanel
 from app.facts_panel import (FactsPanel, _classify, _is_inf, critical_orbit_fates, facts_to_dict,
@@ -1842,6 +1843,23 @@ class ImageView(QWidget):
         self._pre_drag_viewport: cdx.Viewport | None = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
+        # The dynamical plane's orbit readout bar, editable on click
+        # (app/orbit_overlay.py): it replaces the painted z0 / n chips.
+        self.orbit_overlay = OrbitOverlay(self)
+
+    # ---- the orbit overlay's view of this plane -----------------------------------
+    def is_dynamical_plane(self) -> bool:
+        return self.pane.render_mode not in PARAMETER_PLANE_MODES
+
+    def orbit_readout_text(self) -> str:
+        """"z₀ 0.1000 + 0.1000i · n 12 · 2-cycle" (the readout bar's text)."""
+        chips = self.readout_chips()
+        return " · ".join(f"{label} {value}" if label else value for label, value in chips)
+
+    def orbit_overlay_anchor(self) -> QPoint:
+        """The image's bottom-left corner, in this widget's coordinates."""
+        return self._display_rect().bottomLeft()
+
     # ---- display geometry ----------------------------------------------------
     def _display_rect(self) -> QRect:
         side = min(self.width(), self.height())
@@ -2318,6 +2336,8 @@ class ImageView(QWidget):
                 ("", f"n {state.n}" + (f" · {fate}" if fate else ""))]
 
     def _paint_readout_chips(self, painter: QPainter) -> None:
+        if self.is_dynamical_plane():
+            return   # the orbit overlay (a widget) shows the dynamical plane's readout
         chips = self.readout_chips()
         if not chips:
             return
@@ -4674,6 +4694,7 @@ class SandboxWindow(QMainWindow):
             label = strategy or MODE_LABELS[pane.render_mode][0]
             pane.image_view.set_corner_label(f"{plane} · {label}")
             pane.image_view.setToolTip(tooltip)
+            pane.image_view.orbit_overlay.refresh()   # only on a dynamical plane
         for mode, action in self.mode_actions.items():
             checked = self.mode_target_pane(mode).render_mode == mode
             if action.isChecked() != checked:
