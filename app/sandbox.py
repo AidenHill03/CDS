@@ -6057,6 +6057,7 @@ def main(extra_panels=()) -> None:
         # engine needs a 3.3 core context (app/gpu). Must precede QApplication.
         QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseDesktopOpenGL)
     app = QApplication(sys.argv)
+    app.setWindowIcon(theme.app_icon())
     theme.apply(app)
     window = SandboxWindow(layout_settings=default_layout_settings(), gpu_engine=GpuEngine())
     for factory in extra_panels:
