@@ -56,6 +56,7 @@
 #include <vector>
 
 namespace cdx {
+struct RootCluster;
 
 using Cplx = std::complex<double>;
 
@@ -113,6 +114,36 @@ struct MapJet {
 struct FixedPoint {
     Cplx point;
     Cplx multiplier;
+    // > 1: a multiple fixed point (a root of f(z) - z of that order), reported
+    // ONCE, with multiplier exactly 1 -- the root finder returns a k-fold root
+    // as k estimates ~eps^(1/k) apart, which would otherwise read as k
+    // nearby fixed points, some "attracting" and some "repelling". Merged
+    // only within that bound: near-parabolic fixed points farther apart are
+    // distinct and stay separate.
+    int multiplicity = 1;
+};
+
+// A common factor of P and Q (P/Q-backed maps): the parser keeps the
+// authored fraction as typed, so ((z^2-1)/(2z-2))^2 arrives as
+// (z^2-1)^2 / (4 (z-1)^2), degree 4, where the map is (z+1)^2/4, degree 2.
+// Analysis must see the reduced map -- see RationalMap::pq_reduction.
+struct PQReduction {
+    enum class Kind {
+        None,       // no common factor at a generic a (one at isolated a stays: a degenerate parameter)
+        Constant,   // the same factor at every a: P and Q are stored reduced
+        Moving      // a factor that moves with a: analysis reduces per a
+    };
+    Kind kind = Kind::None;
+    std::vector<Cplx> roots;          // Constant: the cancelled roots r ...
+    std::vector<int> multiplicities;  // ... and how often (z - r) cancels
+    int original_degree = 0;          // the unreduced P/Q's degree at a generic a
+    // Moving: the per-a reduced map has no finite pole (and degree >= 2) at
+    // every generic sample, e.g. (z-a)(z^2+a)/(z-a) -- a polynomial, so
+    // is_polynomial_structurally() and the exact L(a) apply.
+    bool reduced_polynomial = false;
+    // Non-empty when a common factor was found but dividing it out left a
+    // remainder (it only nearly divides): nothing was reduced, and why.
+    std::string failure;
 };
 
 // -----------------------------------------------------------------------------
@@ -486,6 +517,20 @@ public:
     // /pole_terms() both being empty (which is also true of a genuinely
     // empty term-based map).
     bool is_pq_backed() const { return pq_ != nullptr; }
+
+    // How a common factor of P and Q (if any) was handled -- see PQReduction.
+    // Detected once, at construction, from 3 sample parameter values. With
+    // Kind::Constant every method (eval, compile, the GPU's coefficients,
+    // analysis) uses the reduced P/Q; pq_source()/to_formula() still return
+    // the text as typed. With Kind::Moving, eval/compile keep the typed P/Q
+    // (it differs from the reduced map only AT the cancelled point) and every
+    // analysis query reduces at its own a (fraction, pq_coefficients,
+    // degree, poles, critical and fixed points, everything built on them).
+    const PQReduction& pq_reduction() const { return pq_reduction_; }
+    // The common factor that cancels at `a`, from the P/Q as typed: the
+    // stored roots for Kind::Constant, the ones found at `a` for
+    // Kind::Moving, none otherwise. For display ("(z - 1)^2 cancels").
+    std::vector<RootCluster> pq_common_factor(Cplx a) const;
 
     // P/Q-backed maps only: the numerator and denominator coefficients,
     // ASCENDING (index k multiplies z^k), evaluated at parameter `a`.
@@ -955,6 +1000,15 @@ private:
     std::string pq_original_source_;
     std::string pq_active_param_;
     std::map<std::string, Cplx> pq_fixed_params_;
+
+    PQReduction pq_reduction_;
+    // Detects pq_reduction_ for `cr` and, for Kind::Constant, divides the
+    // factor out of cr.P and cr.Q (set_pq_backing, before anything else).
+    void reduce_common_factors(CanonicalRational& cr);
+    // P and Q at a as analysis must see them (Kind::Moving: reduced at a;
+    // otherwise pq_ as stored), and with dP/dQ their z-derivatives.
+    void pq_analysis_coeffs(Cplx a, std::vector<Cplx>& P, std::vector<Cplx>& Q,
+                            std::vector<Cplx>* dP = nullptr, std::vector<Cplx>* dQ = nullptr) const;
 };
 
 // -----------------------------------------------------------------------------
