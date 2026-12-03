@@ -130,6 +130,16 @@ class OrbitOverlay(QFrame):
             self.show()
             self.raise_()
             self._place()
+        elif not self.view.is_dynamical_plane():
+            # The plane is no longer a dynamical plane (a mode change): the
+            # bar goes at once -- a fade is only for a cleared orbit.
+            self._fade.stop()
+            self._effect.setOpacity(1.0)
+            self.hide()
+            if self._expanded:
+                self._expanded = False
+                self.controls.hide()
+                self.expanded_changed.emit(False)
         elif self.isVisible() and self._fade.state() != QPropertyAnimation.State.Running:
             # Cleared: fade out (then hide), folded back up.
             self._fade.setStartValue(self._effect.opacity())
