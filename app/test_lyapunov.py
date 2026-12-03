@@ -317,25 +317,34 @@ def main() -> None:
     mc = L.mass_in_view(bc[3], vpc, 0j, 5.5)
     check(abs(mc - 2 / 3) < 0.02, f"z³ − 3z + a (two critical points): total mass {mc:.4f} (⅔ ± 0.02)")
 
-    print("\nRational families (estimated):")
+    print("\nRational families (exact, DeMarco):")
     kim = cdx.RationalMap.from_expression("(z^2+a)/(z^2-1)", "a", {})
-    cfg_l = L.LExponentConfig(samples=400, rational_divisor=8)
-    pk = render_map(kim, 0j, cdx.Viewport(0j, 2.0, 200), RS, "parameter_lyapunov_exponent", l_exponent=cfg_l)
-    check(pk.shape == (3, 25, 25) and bool(np.all(pk[2] == 0))
-          and bool(np.all(pk[1][~np.isnan(pk[0])] > 0)),
-          "1/8 of the resolution (25² for a 200² view), estimated, with standard errors")
+    pk = render_map(kim, 0j, cdx.Viewport(0j, 2.0, 25), RS, "parameter_lyapunov_exponent")
     defined = ~np.isnan(pk[0])
+    check(pk.shape == (3, 25, 25) and bool(np.all(pk[2][defined] == 1)) and bool(np.all(pk[1] == 0)),
+          "full resolution (25² for a 25² view), exact, no standard errors")
     check(int((~defined).sum()) == 1 and bool(np.isnan(pk[0][12, 6])),
-          "undefined only at a = −1, where Kim's map is the constant 1")
-    check(bool(np.all(pk[0][defined] >= 0.5 * math.log(2) - 3 * pk[1][defined])),
-          "L ≥ ½ log d at every other pixel (within 3 se)")
+          "undefined only at a = −1, where Kim's map is the constant 1 (Res F = 0)")
+    check(bool(np.all(np.isfinite(pk[0][11:14, 5:8][defined[11:14, 5:8]])))
+          and int(defined[11:14, 5:8].sum()) == 8,
+          "the 8 pixels around a = −1 are finite (critical points collide, the sum stays finite)")
+    check(bool(np.all(pk[0][defined] >= 0.5 * math.log(2) - 1e-9)),
+          "L ≥ ½ log d at every other pixel")
+    for a in (0.3 + 0j, complex(-0.4, 0.9)):
+        ex, est = L.lyapunov_exponent(kim, a), cdx.estimate_lyapunov_exponent(kim, a, samples=20000)
+        check(ex.ok and ex.demarco and abs(ex.value - est.value) < 3 * est.std_error,
+              f"Kim at a = {a}: DeMarco {ex.value:.5f} within 3 se of the estimator "
+              f"{est.value:.5f} ± {est.std_error:.5f}")
+    check(L.L_text(L.lyapunov_exponent(kim, 0.3)).endswith("· exact (DeMarco)")
+          and L.L_text(L.lyapunov_exponent(mb, 0.3)).endswith("· exact"),
+          "the label says 'exact (DeMarco)' for a rational map, 'exact' for a polynomial")
     rest = cdx.estimate_lyapunov_exponent(mb, 0.5 + 0.5j, samples=200000)
     exact = cdx.polynomial_lyapunov_exponent(mb, 0.5 + 0.5j)
     check(abs(rest.value - exact.value) < 3 * rest.std_error,
           f"the estimator on a polynomial is within 3 se of the exact value "
           f"({rest.value:.4f} ± {rest.std_error:.4f} vs {exact.value:.4f})")
     check(L.L_text(cdx.estimate_lyapunov_exponent(kim, 0.3, samples=2000)).endswith("· estimated, M = 2000"),
-          "the label says 'estimated, M = 2000'")
+          "the estimator (tests only) still labels itself 'estimated, M = 2000'")
 
 
 if __name__ == "__main__":

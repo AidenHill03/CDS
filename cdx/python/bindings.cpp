@@ -1505,7 +1505,45 @@ PYBIND11_MODULE(cdx, m) {
         .def_readonly("std_error", &LyapunovExponent::std_error)
         .def_readonly("samples", &LyapunovExponent::samples)
         .def_readonly("exact", &LyapunovExponent::exact)
+        .def_readonly("demarco", &LyapunovExponent::demarco)
         .def_readonly("ok", &LyapunovExponent::ok);
+    py::class_<DeMarcoParts>(m, "DeMarcoParts")
+        .def_readonly("d", &DeMarcoParts::d)
+        .def_readonly("sum_G", &DeMarcoParts::sum_G)
+        .def_readonly("log_kappa", &DeMarcoParts::log_kappa)
+        .def_readonly("kappa_mismatch", &DeMarcoParts::kappa_mismatch)
+        .def_readonly("log_res", &DeMarcoParts::log_res)
+        .def_readonly("log_res_relative", &DeMarcoParts::log_res_relative)
+        .def_readonly("finite_critical", &DeMarcoParts::finite_critical)
+        .def_readonly("infinite_critical", &DeMarcoParts::infinite_critical)
+        .def_readonly("ok", &DeMarcoParts::ok)
+        .def_readonly("failure", &DeMarcoParts::failure);
+    m.def("demarco_parts",
+          [](const RationalMap& map, Cplx a) {
+              py::gil_scoped_release release;
+              return demarco_parts(map, a);
+          },
+          py::arg("map"), py::arg("a"),
+          "The pieces of DeMarco's formula at a: sum of G_F over the plain critical lifts, "
+          "log|kappa| (and its mismatch between two generic points), log|Res F|.");
+    m.def("lyapunov_exact_rational",
+          [](const RationalMap& map, Cplx a) {
+              py::gil_scoped_release release;
+              return lyapunov_exact_rational(map, a);
+          },
+          py::arg("map"), py::arg("a"),
+          "L(f) exactly for any rational map by DeMarco's formula; .ok is False at a "
+          "degenerate parameter (Res F = 0).");
+    m.def("exact_lyapunov_exponent",
+          [](const RationalMap& map, Cplx a, int max_iter) {
+              py::gil_scoped_release release;
+              return exact_lyapunov_exponent(map, a, max_iter);
+          },
+          py::arg("map"), py::arg("a"), py::arg("max_iter") = 10000,
+          "L(f) exactly: the polynomial formula for a polynomial, else DeMarco's.");
+    m.def("log_abs_homogeneous_resultant", &log_abs_homogeneous_resultant,
+          py::arg("N"), py::arg("D"), py::arg("d"),
+          "log|Res(N^h, D^h)| (Sylvester; |Res(z^d, w^d)| = 1).");
     m.def("polynomial_lyapunov_exponent",
           [](const RationalMap& map, Cplx a, int max_iter) {
               py::gil_scoped_release release;

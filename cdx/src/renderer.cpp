@@ -2747,8 +2747,13 @@ Image Renderer::render_parameter_lyapunov_exponent(int samples, std::uint64_t se
             for (int row = 0; row < res; ++row) {
                 if (masked_out(col, row)) continue;   // a fix-up pass: see set_pixel_mask
                 const Cplx p = view_.coord(col, row);   // the PIXEL is the parameter
-                const LyapunovExponent L = poly ? polynomial_lyapunov_exponent(*rmap, p, max_iter)
-                                                : estimate_lyapunov_exponent(*rmap, p, samples, 50, seed);
+                // Exact at every pixel: the polynomial formula, else DeMarco's
+                // (no randomness, so the Laplacian is clean for rational
+                // families too). The estimator stays in the engine as the
+                // independent check (test_demarco.py), not here.
+                LyapunovExponent L = poly ? polynomial_lyapunov_exponent(*rmap, p, max_iter)
+                                          : LyapunovExponent{};
+                if (!L.ok) L = lyapunov_exact_rational(*rmap, p);
                 if (!L.ok) continue;
                 out.at(col, row) = L.value;
                 se.at(col, row) = L.std_error;

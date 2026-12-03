@@ -584,19 +584,18 @@ class FactsPanel(QWidget):
 
     def _render_L(self) -> None:
         """L(a), the Lyapunov exponent of the measure of maximal entropy:
-        exact for a polynomial, else estimated (± its standard error)."""
+        exact for every family (DeMarco's formula for a rational map)."""
         from app.lyapunov import L_text, lyapunov_exponent
-        samples = getattr(self.session.settings, "lyapunov_L_samples", 2000)
         try:
-            L = lyapunov_exponent(self.session.map, self.session.param, samples)
+            L = lyapunov_exponent(self.session.map, self.session.param)
             text = L_text(L)
         except Exception:   # a degenerate map: say so rather than fail the panel
             text = "undefined"
         self._L_summary.setText(text)
         self._L_summary.setToolTip(
             "Lyapunov exponent of the measure of maximal entropy, ∫ log f# dμ. Polynomials: "
-            "log d + Σ G(cⱼ) over the critical points, exactly. Rational maps: the mean of "
-            "log f# along a random backward orbit (Rendering ▸ L(a) and bifurcation: M).")
+            "log d + Σ G(cⱼ) over the critical points, exactly. Rational maps: DeMarco's "
+            "formula, Σ G_F(ĉⱼ) − (2/d) log|Res F| − log d, also exact.")
 
     def L_text(self) -> str:
         return self._L_summary.text()
