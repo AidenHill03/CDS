@@ -23,7 +23,7 @@ import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
 
@@ -114,6 +114,21 @@ def resources_root() -> Path:
     """Where bundled resources live, frozen (PyInstaller) or not."""
     base = getattr(sys, "_MEIPASS", None)
     return Path(base) / "app" / "resources" if base else Path(__file__).resolve().parent / "resources"
+
+
+ICONS_DIR = resources_root() / "icons"
+
+
+def app_icon() -> QIcon:
+    """The window/taskbar icon: the default (Douady rabbit) icon at every
+    shipped size. macOS gets the rounded Apple-template artwork, Windows
+    and Linux the square full-bleed one. A packaged macOS app's Dock icon
+    comes from the bundle's .icns (complexdynamics.spec), not from this."""
+    folder = ICONS_DIR / "default" / ("mac" if sys.platform == "darwin" else "windows")
+    icon = QIcon()
+    for path in sorted(folder.glob("icon-*.png")):
+        icon.addFile(str(path))
+    return icon
 
 
 FONTS_DIR = resources_root() / "fonts"
