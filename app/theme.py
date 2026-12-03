@@ -124,11 +124,12 @@ def app_icon() -> QIcon:
     shipped size. macOS gets the rounded Apple-template artwork, Windows
     and Linux the square full-bleed one. A packaged macOS app's Dock icon
     comes from the bundle's .icns (complexdynamics.spec), not from this."""
-    folder = ICONS_DIR / "default" / ("mac" if sys.platform == "darwin" else "windows")
-    icon = QIcon()
-    for path in sorted(folder.glob("icon-*.png")):
-        icon.addFile(str(path))
-    return icon
+    # The .icns / .ico themselves (every size, read by Qt's icns/ico image
+    # plugins): they are what the packaged bundle uses, and what git holds
+    # (the loose PNGs are not in the repository -- *.png is ignored).
+    if sys.platform == "darwin":
+        return QIcon(str(ICONS_DIR / "default" / "mac" / "icon.icns"))
+    return QIcon(str(ICONS_DIR / "default" / "windows" / "icon.ico"))
 
 
 FONTS_DIR = resources_root() / "fonts"

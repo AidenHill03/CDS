@@ -80,6 +80,12 @@ def main() -> None:
     check("dark" in theme.THEMES and theme.THEMES["dark"] is theme.DARK,
           "themes are a name -> token-set table (room for a light theme)")
 
+    print("\napp icon:")
+    icon = theme.app_icon()
+    sizes = {(s.width(), s.height()) for s in icon.availableSizes()}
+    check(not icon.isNull() and {(32, 32), (256, 256)} <= sizes,
+          f"the window icon loads from the committed icon file, at every size ({sorted(sizes)})")
+
     print("\nfonts:")
     loaded = theme.load_fonts()
     for family in (theme.FONT_UI, theme.FONT_HEADING, theme.FONT_MONO, theme.FONT_MATH):
