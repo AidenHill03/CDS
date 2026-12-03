@@ -67,6 +67,26 @@ def main() -> None:
     info = controls.key_sequences("app.info")
     check(QKeySequence("F1") in info and len(info) == len(set(s.toString() for s in info)),
           "Info is bound to F1 on every platform, without duplicates (F1 IS HelpContents on Windows)")
+    check(not any(s.matches(QKeySequence(t)) == QKeySequence.SequenceMatch.ExactMatch
+                  for s in info for t in ("Ctrl+?", "Shift+Ctrl+/")),
+          "Info is not ⌘? -- macOS keeps ⇧⌘/ for Show Help menu, so it never reaches the app")
+
+    print("\nno binding is a system shortcut (macOS / Windows):")
+    # In Qt's portable text, Ctrl is ⌘ and Meta is ⌃ on macOS; on Windows Meta is the Win key.
+    reserved = ["Shift+Ctrl+3", "Shift+Ctrl+4", "Shift+Ctrl+5", "Shift+Ctrl+6", "Ctrl+Space",
+                "Meta+Space", "Meta+Left", "Meta+Right", "Meta+Up", "Meta+Down", "Alt+Ctrl+D",
+                "Alt+Ctrl+8", "Alt+Ctrl+Esc", "Ctrl+H", "Alt+Ctrl+H", "Ctrl+M", "Ctrl+Q",
+                "Meta+Ctrl+F", "Meta+Ctrl+Q", "Ctrl+Tab", "Ctrl+`", "Ctrl+?", "Shift+Ctrl+/",
+                "Alt+Tab", "Alt+F4"]
+    reserved_seqs = [QKeySequence(t) for t in reserved]
+    clashes = [(e.id, s.toString()) for e in controls.CONTROLS
+               if isinstance(e.binding, KeyBinding)
+               for s in controls.key_sequences(e.id)
+               if s in reserved_seqs or s[0].keyboardModifiers() & Qt.KeyboardModifier.MetaModifier]
+    check(not clashes, f"no application shortcut is a macOS/Windows system shortcut or Win+… ({clashes})")
+    check(all(set(e.binding.modifiers) <= {"alt", "shift"} for e in controls.CONTROLS
+              if isinstance(e.binding, PlotKey)),
+          "plane keys use no ⌘/Ctrl/⌃/Win modifier (so ⌃←/→, ⌘Space etc. stay the system's)")
     check(controls.plot_modifiers("plot.alt_arrows_pan") == Qt.KeyboardModifier.AltModifier
           and controls.plot_modifiers("plot.shift_space_run") == Qt.KeyboardModifier.ShiftModifier
           and controls.plot_modifiers("plot.space_step") == Qt.KeyboardModifier.NoModifier,

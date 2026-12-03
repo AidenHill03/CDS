@@ -257,7 +257,9 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  "typing)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.Redo)),
     ControlEntry("app.info", SHORTCUTS, "Window ▸ Info (controls & shortcuts, this map)", ANYWHERE,
-                 KeyBinding(QKeySequence.StandardKey.HelpContents, sequences=("F1",))),
+                 # F1 only: HelpContents adds ⌘? on macOS, which the system
+                 # keeps for "Show Help menu" (⇧⌘/) -- it never reaches the app.
+                 KeyBinding(sequences=("F1",))),
 )
 
 _BY_ID = {entry.id: entry for entry in CONTROLS}
