@@ -19,6 +19,7 @@ warning clears itself when the view zooms back out).
 
 from __future__ import annotations
 
+import shiboken6
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QToolButton,
                                QWidget)
@@ -163,6 +164,10 @@ class Toast(QFrame):
         self.move((host.width() - width) // 2, max(0, bottom - self.height() - MARGIN))
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # While the window is being destroyed its anchors still send Hide /
+        # Resize, after the host itself is gone.
+        if not shiboken6.isValid(self._host):
+            return False
         if event.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show,
                             QEvent.Type.Hide) and self.is_showing():
             self._reposition()

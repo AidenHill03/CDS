@@ -816,16 +816,6 @@ class TopBar(QWidget):
         self.workspace_switch.hide()   # shown once a module registers a workspace
         layout.addWidget(self.workspace_switch)
 
-        self.status_label = QLabel("", self)
-        self.status_label.setProperty("role", "status")
-        layout.addWidget(self.status_label)
-        self.progress = QProgressBar(self)
-        self.progress.setFixedWidth(90)
-        self.progress.setTextVisible(False)
-        self.progress.setRange(0, 1)
-        self.progress.setValue(1)
-        self.progress.setAccessibleName("Render progress")
-        layout.addWidget(self.progress)
 
     def set_param_field(self, field: QWidget) -> None:
         """Put the window's `a` field in the bar (edited in place)."""
@@ -875,14 +865,44 @@ class TopBar(QWidget):
             self._fit_chip()
         return super().event(e)
 
-    def set_render_status(self, text: str, busy: bool) -> None:
-        self.status_label.setText(text)
-        # No fractional progress exists to report (cdx renders have no
-        # progress callback): an indeterminate bar while busy, full when idle.
-        if busy:
-            self.progress.setRange(0, 0)
+
+
+class RenderBar(QProgressBar):
+    """Render progress: a ~3 px bar across the bottom of the window (the 1.0
+    design). The engine/status text that used to be a chip in the header
+    is its tooltip ("CPU · 412 ms", "Rendering both planes · full · GPU
+    tiles 40 %"). Busy: determinate when GPU tiles report a fraction,
+    otherwise indeterminate. Idle: an empty track, so the layout never
+    moves."""
+
+    HEIGHT = 3
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("RenderBar")
+        self.setTextVisible(False)
+        self.setFixedHeight(self.HEIGHT)
+        self.setAccessibleName("Render progress")
+        self.setRange(0, 1)
+        self.setValue(0)
+        self._text = ""
+        self._busy = False
+
+    def set_render_status(self, text: str, busy: bool, fraction: float | None = None) -> None:
+        self._text, self._busy = text, busy
+        self.setToolTip(text)
+        self.setAccessibleDescription(text)
+        if not busy:
+            self.setRange(0, 1)
+            self.setValue(0)
+        elif fraction is None:
+            self.setRange(0, 0)
         else:
-            self.progress.setRange(0, 1)
-            self.progress.setValue(1)
-        # Idle: no bar at all (a full bar next to "Ready" reads as noise).
-        self.progress.setVisible(busy)
+            self.setRange(0, 1000)
+            self.setValue(round(1000 * max(0.0, min(1.0, fraction))))
+
+    def status_text(self) -> str:
+        return self._text
+
+    def busy(self) -> bool:
+        return self._busy

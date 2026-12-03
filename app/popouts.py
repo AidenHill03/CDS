@@ -9,8 +9,7 @@ one of these:
                    small floating tool window). Each remembers its size and
                    position in the window's layout QSettings under its key.
   EquationPopover  the equation editor (formula field, Build ▾, the form
-                   picker, the parameter table, Add pole / Add zero, Undo /
-                   Redo), anchored under the header bar's f(z). A frameless
+                   picker, the parameter table, Undo / Redo), anchored under the header bar's f(z). A frameless
                    tool window rather than a Qt.Popup: the Build popover and
                    the form builders open dialogs from inside it, and a
                    Qt.Popup would close under them. Escape or the ✕ closes it;

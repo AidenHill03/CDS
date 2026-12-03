@@ -466,6 +466,11 @@ QProgressBar {{
     max-height: 6px; min-height: 6px; text-align: center;
 }}
 QProgressBar::chunk {{ background: {c('teal')}; border-radius: 3px; }}
+QProgressBar#RenderBar {{
+    background: transparent; border: none; border-radius: 0;
+    max-height: 3px; min-height: 3px;
+}}
+QProgressBar#RenderBar::chunk {{ background: {c('teal')}; border-radius: 0; }}
 
 /* ---- artboard D: orbit strip, Layers popover, dock summary, toasts ---- */
 QFrame[role="orbitStrip"] {{

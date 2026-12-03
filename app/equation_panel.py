@@ -34,19 +34,15 @@ RationalMap.from_expression's own doc comment for exactly what "active"
 and "fixed" mean. Rebuilt whenever the parsed parameter list changes,
 preserving already-entered values for names that persist across the edit.
 
-RETAINED: direct pole/zero addition (cdx.RationalMap.add_pole_at/
-add_zero_at -- forward root->factor on the current P/Q, NOT a search for a
-location with some prescribed dynamical property, which is a separate,
-out-of-scope inverse problem -- see their own doc comments).
+REMOVED in 1.0: Add pole / Add zero (redundant with Build ▸ From zeros &
+poles…, which places zeros and poles with their multiplicities).
 
-VALIDATION PATTERN. Every mutating action (_apply, _add_pole, _add_zero,
-undo/redo's own snapshot restore) goes through the SAME "try, catch
+VALIDATION PATTERN. Every mutating action (_apply, undo/redo's own
+snapshot restore) goes through the SAME "try, catch
 ValueError, show it in the error label, leave session.map untouched"
 shape app.term_editor_panel's own _try_mutate established -- kept as
 inline try/excepts here rather than reintroducing that exact helper,
-since (unlike the old panel) not every mutating action here shares one
-signature (_apply needs the formula text AND the parameter selections;
-_add_pole/_add_zero need a single complex location).
+since _apply needs the formula text AND the parameter selections.
 
 UNDO/REDO. Same whole-map serialize()/deserialize() snapshot mechanism as
 the old panel -- RationalMap's round trip already covers BOTH
@@ -209,21 +205,9 @@ class EquationPanel(QWidget):
         self._hint_label.setProperty("role", "caption")
         left.addWidget(self._hint_label)
 
-        # Add pole / Add zero: one compact row, plus Undo/Redo.
+        # Undo / Redo.
         pz_row = QHBoxLayout()
         pz_row.setSpacing(6)
-        self._pole_field = ComplexField("", 0j)
-        self._pole_field.setToolTip("Multiply the current map by a pole at this point")
-        add_pole_btn = QPushButton("Add pole")
-        add_pole_btn.setToolTip("Add a pole at the point on the left (forward root -> factor on P/Q)")
-        add_pole_btn.clicked.connect(self._add_pole)
-        self._zero_field = ComplexField("", 0j)
-        add_zero_btn = QPushButton("Add zero")
-        add_zero_btn.setToolTip("Add a zero at the point on the left")
-        add_zero_btn.clicked.connect(self._add_zero)
-        for w in (self._pole_field, add_pole_btn, self._zero_field, add_zero_btn):
-            pz_row.addWidget(w)
-        pz_row.addSpacing(12)
         self._undo_button = QPushButton("Undo")
         self._undo_button.clicked.connect(self._undo)
         self._redo_button = QPushButton("Redo")
@@ -707,29 +691,6 @@ class EquationPanel(QWidget):
     def _notify_edit(self) -> None:
         self._refresh_all()
         self._on_edit()
-
-    # ---- pole / zero addition -----------------------------------------------------------
-    def _add_pole(self) -> None:
-        snapshot = self.session.map.serialize()
-        try:
-            self.session.add_pq_pole(self._pole_field.value)
-        except (ValueError, RuntimeError) as e:
-            self._error_label.setText(str(e))
-            return
-        self._undo_stack.append(snapshot)
-        self._redo_stack.clear()
-        self._notify_edit()
-
-    def _add_zero(self) -> None:
-        snapshot = self.session.map.serialize()
-        try:
-            self.session.add_pq_zero(self._zero_field.value)
-        except (ValueError, RuntimeError) as e:
-            self._error_label.setText(str(e))
-            return
-        self._undo_stack.append(snapshot)
-        self._redo_stack.clear()
-        self._notify_edit()
 
     # ---- undo / redo -----------------------------------------------------------------------
     def _restore_snapshot(self, text: str) -> None:

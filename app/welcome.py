@@ -73,7 +73,10 @@ class WelcomeDialog(QDialog):
         title = QLabel(f"Welcome to {PRODUCT_NAME}", self)
         title.setProperty("role", "welcomeTitle")
         font = title.font()
-        font.setPointSizeF(font.pointSizeF() * 1.5)
+        if font.pointSizeF() > 0:
+            font.setPointSizeF(font.pointSizeF() * 1.5)
+        else:   # the theme's fonts are pixel-sized
+            font.setPixelSize(round(font.pixelSize() * 1.5))
         font.setBold(True)
         title.setFont(font)
         layout.addWidget(title)

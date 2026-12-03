@@ -1325,11 +1325,11 @@ def main() -> None:
 
     # ---- View menu: mirrors the toolbar's own controls, bidirectionally (Stage 3) ---
     print("\nView menu:")
-    check(menu_titles == ["File", "Edit", "Map", "View", "Points", "Render", "Help"],
-          "the menu bar is File, Edit, Map, View, Points, Render, Help, in that order")
+    check(menu_titles == ["File", "Edit", "Map", "View", "Points", "Render", "Window", "Help"],
+          "the menu bar is File, Edit, Map, View, Points, Render, Window, Help, in that order")
     view_action_texts = [a.text() for a in window.view_menu.actions() if a.text()]
     check(view_action_texts == ["Parameter plane", "Dynamical plane", "Layers", "Couple view",
-                                "Single view", "Reset View", "Zoom In", "Zoom Out", "Facts",
+                                "Single view", "Reset View", "Zoom In", "Zoom Out",
                                 "Plane labels", "Reset Layout"],
           "the View menu: the two planes' modes, Layers, Couple / Single view, the view "
           "actions, Facts, Plane labels, Reset Layout")
@@ -1709,8 +1709,20 @@ def main() -> None:
     check(window.facts_window.isAncestorOf(window.facts_panel),
           "the Facts window holds the actual FactsPanel instance")
     check(window.workspaces.widget(0) is window.explore_workspace
-          and window.centralWidget() is window.workspaces,
-          "the central widget is the workspace stack, Explore first")
+          and window.centralWidget().layout().itemAt(0).widget() is window.workspaces
+          and window.centralWidget().layout().itemAt(1).widget() is window.render_bar,
+          "the central widget is the workspace stack, Explore first, over the render bar")
+    window._refresh_render_status()
+    text, busy = window.render_status()
+    check(window.render_bar.height() <= 4 and window.render_bar.toolTip() == text
+          and not hasattr(window.top_bar, "status_label"),
+          f"render progress is a ~3 px bar at the bottom; the engine status is its tooltip ({text!r})")
+    window.render_bar.set_render_status("Rendering both planes · full", True, 0.4)
+    check(window.render_bar.maximum() == 1000 and window.render_bar.value() == 400,
+          "...determinate when GPU tiles report a fraction")
+    window.render_bar.set_render_status("Rendering dynamical plane · preview", True)
+    check(window.render_bar.maximum() == 0, "...indeterminate otherwise")
+    window._refresh_render_status()
 
     check(window.settings_action.isCheckable() is False,
           "'Settings...' is a plain triggerable action, opening a dialog, not a toggle")
@@ -3251,12 +3263,16 @@ def main() -> None:
           and left.plane() == "parameter" and right.plane() == "dynamical",
           "each plane's corner label names its plane and mode (\"parameter · Escape\")")
     check(sandbox_module.ImageView.CORNER_LABEL_PX == 11, "the corner label is ~11 px")
-    check([a.text() for a in window.parameter_mode_menu.actions()]
-          == ["Escape", "Green's", "Period", "Cycles", "Targets", "Lyapunov", "L(a)",
-              "Bifurcation measure"]
-          and [a.text() for a in window.dynamical_mode_menu.actions()]
-          == ["Escape", "Basins", "Green's", "Targets", "Lyapunov"],
-          "View ▸ Parameter plane and View ▸ Dynamical plane list the modes in the 1.0 order")
+    def mode_menu(menu):
+        return [a.text() if a.isEnabled() else f"[{a.text()}]" for a in menu.actions() if a.text()]
+    check(mode_menu(window.parameter_mode_menu)
+          == ["[Escape & potential]", "Escape", "Green's", "[Attractors]", "Period", "Cycles",
+              "Targets", "[Lyapunov]", "Lyapunov", "L(a)", "Bifurcation measure"]
+          and mode_menu(window.dynamical_mode_menu)
+          == ["[Escape & potential]", "Escape", "Green's", "[Attractors]", "Basins", "Targets",
+              "[Lyapunov]", "Lyapunov"],
+          "View ▸ Parameter plane / Dynamical plane group the modes under Escape & potential, "
+          "Attractors and Lyapunov (disabled headers)")
     check(window.mode_actions["parameter_basin"].toolTip().startswith("Number of attracting cycles"),
           "each mode's tooltip gives the full name")
     reached = set()
@@ -3633,10 +3649,10 @@ def main() -> None:
     window.session.found.clear(family)
     window._refresh_found()
     check([a.text() for a in window.points_menu.actions() if a.text()]
-          == ["Find centre...", "Find bifurcation point...",
+          == ["Find centre...", "Find bifurcation...",
               f"Mark all bond points (q ≤ {sandbox_module.detection.MARK_ALL_MAX_Q})",
-              "Trace component boundary", "Find Misiurewicz point...", "Pre-images...",
-              "Clear pre-images", "Orbit...", "Show found", "Clear found"],
+              "Trace component boundary", "Find Misiurewicz...", "Pre-images...",
+              "Clear pre-images", "Orbit...", "Show found points", "Clear found"],
           "the Points menu replaces the Find row and the orbit strip's Pre-images button")
     check({sandbox_module.FOUND_CENTRES_LAYER_KEY, sandbox_module.FOUND_BIFURCATIONS_LAYER_KEY,
            sandbox_module.FOUND_MISIUREWICZ_LAYER_KEY, sandbox_module.COMPONENT_BOUNDARY_LAYER_KEY,
@@ -3703,12 +3719,12 @@ def main() -> None:
     window.find_bifurcation_action.trigger()
     window.wait_for_finder()
     check(isinstance(seen[-1], FindBifurcationDialog) and seen[-1].p.maximum() == seen[-1].q.value() - 1,
-          "Find bifurcation point… asks p/q (p < q) and which component")
+          "Find bifurcation… asks p/q (p < q) and which component")
     window.ask_points = answer(lambda d: (complex(-1.95, 0), d.k.value(), d.p.value()))
     window.find_misiurewicz_action.trigger()
     window.wait_for_finder()
     check(isinstance(seen[-1], FindMisiurewiczDialog) and window.misiurewicz_type == (2, 1),
-          "Find Misiurewicz point… asks k and p (starting from the last ones)")
+          "Find Misiurewicz… asks k and p (starting from the last ones)")
     window._apply_param_change(complex(-1.95, 0))
 
     window._apply_param_change(complex(1.0, 0))
@@ -3905,9 +3921,15 @@ def main() -> None:
     QApplication.processEvents()
 
     # ---- Info: generated, and extended by module panels --------------------------------
-    print("\nInfo (Help ▸ Controls & Shortcuts):")
-    check(window.info_window.panel is window.info_panel and window.info_action in window.help_menu.actions(),
-          "Info is Help ▸ Controls & Shortcuts, in its own window")
+    print("\nInfo (Window ▸ Info):")
+    check(window.info_window.panel is window.info_panel
+          and window.info_action in window.window_menu.actions()
+          and window.controls_help_action in window.help_menu.actions(),
+          "Info is Window ▸ Info, in its own window (also Help ▸ Controls & Shortcuts)")
+    check([a.text() for a in window.window_menu.actions()] == ["Facts", "Library", "Info"]
+          and window.library_action not in window.map_menu.actions()
+          and window.facts_action not in window.view_menu.actions(),
+          "Window ▸ Facts, Library, Info -- the pop-out windows; no sidebar, no Library in Map")
     check(window.info_panel.isReadOnly(), "Info is read-only")
     info_text = window.info_panel.toPlainText()
     check(all(c.action in info_text for c in reg.CONTROLS),

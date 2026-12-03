@@ -140,42 +140,15 @@ def main() -> None:
     check(abs(session.map.eval(z, q) - (z * z + 3 * z + q)) < 1e-9,
           "the built map matches the fully-substituted expression (p=3, active=q)")
 
-    # ---- add pole / add zero: forward root -> factor on the current P/Q ----------------
-    print("\nadd pole / add zero:")
-    before_eval = session.map.eval(z, q)
-    pole_loc = 2 + 0j
-    panel._pole_field.set_value(pole_loc)
-    edits.clear()
-    panel._add_pole()
-    check(len(edits) == 1, "a successful Add Pole notifies on_edit")
-    after_pole_eval = session.map.eval(z, q)
-    check(abs(after_pole_eval - before_eval / (z - pole_loc)) < 1e-9,
-          "Add Pole divides the map's value by (z - location), matching add_pole_at's contract")
-    check(session.map.to_formula() == panel._formula_edit.text(),
-          "the formula field shows the map's updated authored text after Add Pole")
-
-    before_zero_eval = session.map.eval(z, q)
-    zero_loc = -1 + 0j
-    panel._zero_field.set_value(zero_loc)
-    edits.clear()
-    panel._add_zero()
-    check(len(edits) == 1, "a successful Add Zero notifies on_edit")
-    after_zero_eval = session.map.eval(z, q)
-    check(abs(after_zero_eval - before_zero_eval * (z - zero_loc)) < 1e-9,
-          "Add Zero multiplies the map's value by (z - location), matching add_zero_at's contract")
-
-    # ---- add pole / add zero from a term-based map: implicit conversion first ----------
-    print("\nadd pole from a term-based map (implicit P/Q conversion):")
-    session2 = Session()   # mandelbrot again, term-based
-    panel2 = EquationPanel(session2, lambda: None)
-    check(not session2.map.is_pq_backed(), "starts term-based")
-    panel2._pole_field.set_value(5 + 0j)
-    panel2._add_pole()
-    check(session2.map.is_pq_backed(), "Add Pole on a term-based map converts it to P/Q first")
-    z2, a2 = 0.1 + 0.1j, 0.7 + 0j
-    expected = cdx.RationalMap.mandelbrot().eval(z2, a2) / (z2 - (5 + 0j))
-    check(abs(session2.map.eval(z2, a2) - expected) < 1e-9,
-          "the resulting map matches the original formula divided by the new pole factor")
+    # ---- Add pole / Add zero are gone (1.0): Build ▸ From zeros & poles… instead -------
+    print("\nno Add pole / Add zero:")
+    from PySide6.QtWidgets import QPushButton
+    labels = {b.text() for b in panel.findChildren(QPushButton)}
+    check(not ({"Add pole", "Add zero"} & labels) and not hasattr(panel, "_add_pole")
+          and not hasattr(session, "add_pq_pole"),
+          "the editor has no Add pole / Add zero, and their code paths are gone")
+    check(any(a.text().startswith("From zeros") for a in panel.build_menu().actions()),
+          "...the From zeros & poles builder is still there")
 
     # ---- undo / redo ---------------------------------------------------------------------
     print("\nundo/redo:")
@@ -184,25 +157,21 @@ def main() -> None:
     panel3 = EquationPanel(session3, lambda: edits3.append(None))
     panel3._formula_edit.setText("z^2 + c")
     panel3._apply()
-    # .serialize() STRINGS, not the map object itself -- add_pole_at below
-    # mutates session3.map IN PLACE (see RationalMap.add_pole_at's own doc
-    # comment), so a bare `map_after_apply = session3.map` would just alias
-    # the same underlying object and "move" along with it, silently making
-    # this comparison vacuous.
+    # .serialize() STRINGS, compared by value.
     text_after_apply = session3.map.serialize()
-    panel3._pole_field.set_value(1 + 0j)
-    panel3._add_pole()
+    panel3._formula_edit.setText("z^2 + c + 1/z")
+    panel3._apply()
     text_after_pole = session3.map.serialize()
     check(panel3._undo_button.isEnabled(), "undo is available after two mutations")
 
     panel3._undo()
     check(session3.map.serialize() == text_after_apply,
-          "undo restores the map from immediately before Add Pole")
+          "undo restores the map from immediately before the second Apply")
     check(panel3._redo_button.isEnabled(), "redo becomes available after an undo")
 
     panel3._redo()
     check(session3.map.serialize() == text_after_pole,
-          "redo restores the map from after Add Pole")
+          "redo restores the map from after the second Apply")
 
     panel3._undo()
     panel3._undo()

@@ -96,7 +96,7 @@ from app.plane_frame import PlaneFrame
 from app.targets import TargetsConfig, color_targets, describe_pixel, legacy_preset
 from app.targets_panel import TargetsPanel
 from app.toast import Toast
-from app.widgets import Segment, TopBar
+from app.widgets import RenderBar, Segment, TopBar
 
 # Per-notch scroll zoom factor (f > 1 zooms in). ~1.15 per the spec: a
 # handful of notches gives a noticeable zoom without a single notch jumping
@@ -238,7 +238,14 @@ DYNAMICAL_MODE_ORDER = DYNAMICAL_MODE_PRIMARY + DYNAMICAL_MODE_MORE
 VIEW_PARAMETER_MODES = ["parameter", "parameter_greens", "parameter_period", "parameter_basin",
                         "parameter_targets", "parameter_lyapunov", "parameter_lyapunov_exponent",
                         "parameter_bifurcation"]
-VIEW_DYNAMICAL_MODES = ["julia", "basin", "greens", "targets", "lyapunov"]
+VIEW_DYNAMICAL_MODES = ["julia", "greens", "basin", "targets", "lyapunov"]
+# View ▸ <plane> groups (each plane lists the modes it has, under these headers).
+VIEW_MODE_GROUPS = [
+    ("Escape & potential", ["parameter", "parameter_greens", "julia", "greens"]),
+    ("Attractors", ["parameter_period", "parameter_basin", "parameter_targets", "basin", "targets"]),
+    ("Lyapunov", ["parameter_lyapunov", "parameter_lyapunov_exponent", "parameter_bifurcation",
+                  "lyapunov"]),
+]
 VIEW_MODE_MENU_LABELS = {"parameter_bifurcation": "Bifurcation measure"}
 ENGINE_MENU_LABELS = {"auto": "Auto", "gpu32": "GPU float32", "gpu64": "GPU float64", "cpu": "CPU"}
 assert set(MODE_LABELS) == set(RENDER_MODES) == set(PARAMETER_MODE_ORDER + DYNAMICAL_MODE_ORDER)
@@ -3842,7 +3849,16 @@ class SandboxWindow(QMainWindow):
         self.workspaces.addWidget(self.explore_workspace)
         self._workspace_keys: dict[str, QWidget] = {"explore": self.explore_workspace}
         self._workspace_titles: dict[str, str] = {"explore": "Explore"}
-        self.setCentralWidget(self.workspaces)
+        # Under it, the render progress bar (RenderBar: ~3 px, the engine
+        # status in its tooltip).
+        self.render_bar = RenderBar(self)
+        central = QWidget(self)
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
+        central_layout.addWidget(self.workspaces, 1)
+        central_layout.addWidget(self.render_bar)
+        self.setCentralWidget(central)
         self._extra_panels: list[QWidget] = []   # see add_panel
 
         # ---- the panels: each lives in a pop-out window or the equation popover ------
@@ -3983,13 +3999,11 @@ class SandboxWindow(QMainWindow):
         self.edit_equation_action = self.map_menu.addAction("Edit equation...")
         self.edit_equation_action.setShortcuts(controls.key_sequences("app.edit_equation"))
         self.edit_equation_action.triggered.connect(self.edit_equation)
-        # The builders (Add pole / Add zero stay in the editor: they need a point).
+        # The builders (Add pole / Add zero are gone in 1.0: Build ▸ From
+        # zeros & poles… places them, with multiplicities).
         self.build_menu = self.map_menu.addMenu("Build")
         for action in self.equation_panel.build_menu().actions():
             self.build_menu.addAction(action)
-        self.library_action = self.map_menu.addAction("Library...")
-        self.library_action.setShortcuts(controls.key_sequences("app.library"))
-        self.library_action.triggered.connect(self.library_window.open)
         self.forms_menu = self.map_menu.addMenu("Forms")
         self._form_group = QActionGroup(self)
         self.form_actions: dict[str, QAction] = {}
@@ -4008,6 +4022,7 @@ class SandboxWindow(QMainWindow):
         self.parameter_mode_menu = self.view_menu.addMenu("Parameter plane")
         self.dynamical_mode_menu = self.view_menu.addMenu("Dynamical plane")
         self._mode_groups: dict[str, QActionGroup] = {}
+        self.mode_group_headers: dict[str, list[str]] = {}
         for plane, menu, order, control_id in (
                 ("parameter", self.parameter_mode_menu, VIEW_PARAMETER_MODES, "app.parameter_mode"),
                 ("dynamical", self.dynamical_mode_menu, VIEW_DYNAMICAL_MODES, "app.dynamical_mode")):
@@ -4016,7 +4031,17 @@ class SandboxWindow(QMainWindow):
             self._mode_groups[plane] = group
             first = controls.entry(control_id).binding.sequences[0]   # "Ctrl+1" / "Shift+Ctrl+1"
             prefix = first[:-1]
+            self.mode_group_headers[plane] = []
             for index, mode in enumerate(order):
+                # A disabled header item before each group (native macOS
+                # menus drop section titles, so not addSection).
+                header = next((title for title, modes in VIEW_MODE_GROUPS
+                               if modes and mode == [m for m in modes if m in order][0]), None)
+                if header is not None:
+                    if index:
+                        menu.addSeparator()
+                    menu.addAction(header).setEnabled(False)
+                    self.mode_group_headers[plane].append(header)
                 label, tooltip = MODE_LABELS[mode]
                 action = menu.addAction(VIEW_MODE_MENU_LABELS.get(mode, label))
                 action.setCheckable(True)
@@ -4075,9 +4100,6 @@ class SandboxWindow(QMainWindow):
         self.zoom_out_action.triggered.connect(
             lambda: self._focused_pane.image_view.zoom_at_center(1.0 / KEY_ZOOM_FACTOR))
         self.view_menu.addSeparator()
-        self.facts_action = self.view_menu.addAction("Facts")
-        self.facts_action.setShortcuts(controls.key_sequences("app.facts"))
-        self.facts_action.triggered.connect(self.facts_window.toggle)
         self.plane_labels_action = self.view_menu.addAction("Plane labels")
         self.plane_labels_action.setCheckable(True)
         self.plane_labels_action.setChecked(True)
@@ -4107,6 +4129,18 @@ class SandboxWindow(QMainWindow):
         self.engine_menu.aboutToShow.connect(self._sync_engine_actions)
         self._sync_engine_actions()
 
+        # ---- Window: the pop-out windows (each remembers where it was) ----
+        self.window_menu = self.menuBar().addMenu("Window")
+        self.facts_action = self.window_menu.addAction("Facts")
+        self.facts_action.setShortcuts(controls.key_sequences("app.facts"))
+        self.facts_action.triggered.connect(self.facts_window.toggle)
+        self.library_action = self.window_menu.addAction("Library")
+        self.library_action.setShortcuts(controls.key_sequences("app.library"))
+        self.library_action.triggered.connect(self.library_window.toggle)
+        self.info_action = self.window_menu.addAction("Info")
+        self.info_action.setShortcuts(controls.key_sequences("app.info"))
+        self.info_action.triggered.connect(self.info_window.toggle)
+
         # ---- Help ----
         # On macOS Qt moves "About <AppName>" into the application menu.
         self.help_menu = self.menuBar().addMenu("Help")
@@ -4121,10 +4155,9 @@ class SandboxWindow(QMainWindow):
             self.guide_actions[key] = action
         self.about_action = self.help_menu.addAction(f"About {PRODUCT_NAME}")
         self.about_action.triggered.connect(self._show_about_dialog)
-        # StandardKey.HelpContents (F1 on Windows, Cmd+? on macOS) plus F1.
-        self.info_action = self.help_menu.addAction("Controls && Shortcuts")
-        self.info_action.setShortcuts(controls.key_sequences("app.info"))
-        self.info_action.triggered.connect(self.info_window.open)
+        # The Info window (Window ▸ Info, F1 / Cmd+?), by its other name.
+        self.controls_help_action = self.help_menu.addAction("Controls && Shortcuts")
+        self.controls_help_action.triggered.connect(self.info_window.open)
 
         # Transient messages (flashes, pane hints, the precision-floor warning,
         # render errors) are toasts, anchored to the bottom of the planes.
@@ -4270,14 +4303,14 @@ class SandboxWindow(QMainWindow):
         self.points_menu = self.menuBar().addMenu("Points")
         self.find_centre_action = self.points_menu.addAction("Find centre...")
         self.find_centre_action.triggered.connect(self.ask_find_centre)
-        self.find_bifurcation_action = self.points_menu.addAction("Find bifurcation point...")
+        self.find_bifurcation_action = self.points_menu.addAction("Find bifurcation...")
         self.find_bifurcation_action.triggered.connect(self.ask_find_bifurcation)
         self.mark_all_action = self.points_menu.addAction(
             f"Mark all bond points (q ≤ {detection.MARK_ALL_MAX_Q})")
         self.mark_all_action.triggered.connect(self.mark_all_bifurcations)
         self.trace_boundary_action = self.points_menu.addAction("Trace component boundary")
         self.trace_boundary_action.triggered.connect(self.trace_component_boundary)
-        self.find_misiurewicz_action = self.points_menu.addAction("Find Misiurewicz point...")
+        self.find_misiurewicz_action = self.points_menu.addAction("Find Misiurewicz...")
         self.find_misiurewicz_action.triggered.connect(self.ask_find_misiurewicz)
         self.points_menu.addSeparator()
         self.preimages_action = self.points_menu.addAction("Pre-images...")
@@ -4288,7 +4321,7 @@ class SandboxWindow(QMainWindow):
         self.orbit_action = self.points_menu.addAction("Orbit...")
         self.orbit_action.triggered.connect(self.focus_orbit_strip)
         self.points_menu.addSeparator()
-        self.show_found_action = self.points_menu.addAction("Show found")
+        self.show_found_action = self.points_menu.addAction("Show found points")
         self.show_found_action.setCheckable(True)
         self.show_found_action.setToolTip("Show or hide every found point (each kind is also a "
                                           "View ▸ Layers entry)")
@@ -5738,7 +5771,7 @@ class SandboxWindow(QMainWindow):
         self._refresh_render_status()
 
     def render_status(self) -> tuple[str, bool]:
-        """(text, busy) for the top bar: which plane(s) are rendering and at
+        """(text, busy) for the render bar: which plane(s) are rendering and at
         which stage (preview -> full). There are no percentages to show: cdx's
         render calls report no fractional progress."""
         busy = [(p, st) for p, st in self._render_stage.items()
@@ -5754,9 +5787,17 @@ class SandboxWindow(QMainWindow):
         tiles = f" · GPU tiles {100 * min(fractions):.0f} %" if fractions else ""
         return f"Rendering {what} · {stage}{tiles}", True
 
+    def render_fraction(self) -> float | None:
+        """The busy full renders' least GPU-tile fraction, or None if none reports one."""
+        busy = [p for p, st in self._render_stage.items() if st == "full"]
+        fractions = [self._gpu_progress.get(p) for p in busy]
+        fractions = [f for f in fractions if f is not None]
+        return min(fractions) if fractions else None
+
     def _refresh_render_status(self) -> None:
-        if hasattr(self, "top_bar"):
-            self.top_bar.set_render_status(*self.render_status())
+        if hasattr(self, "render_bar"):
+            text, busy = self.render_status()
+            self.render_bar.set_render_status(text, busy, self.render_fraction() if busy else None)
 
     # ---- window layout: save/restore ---------------------------------------------------
     def _apply_default_layout(self) -> None:
@@ -5958,7 +5999,13 @@ def main(extra_panels=()) -> None:
             app.exit(0 if ok else 1)
 
         QTimer.singleShot(2000, _check)
-    sys.exit(app.exec())
+    code = app.exec()
+    # Destroy the window (and its pop-outs, popovers, Welcome) while Python
+    # is still fully alive: left to interpreter shutdown, Qt delivers their
+    # last events to Python overrides whose wrappers are already gone.
+    window.shutdown(drain_ms=3000)
+    shiboken6.delete(window)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

@@ -178,11 +178,11 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  DYNAMICAL),
     ControlEntry("note.find_row", PLOT,
                  "The Points menu's finders start from the current a (each dialog can change "
-                 "it): Find centre… (Newton in a; the period detected here), Find bifurcation "
-                 "point… (a bond point p/q, or the root for 0/1), Mark all bond points and Trace "
-                 "component boundary, Find Misiurewicz point… (type k, p). Found points are "
+                 "it): Find centre… (Newton in a; the period detected here), Find "
+                 "bifurcation… (a bond point p/q, or the root for 0/1), Mark all bond points and Trace "
+                 "component boundary, Find Misiurewicz… (type k, p). Found points are "
                  "listed in Facts; click one, or its label on the plane, to go there. Points ▸ "
-                 "Show found / Clear found.",
+                 "Show found points / Clear found.",
                  PARAMETER),
 
     # Panels (one or two lines per tab)
@@ -194,7 +194,7 @@ CONTROLS: tuple[ControlEntry, ...] = (
     ControlEntry("note.equation_tab", PANELS,
                  "The header bar shows the map, f(z) and a; click f(z) (or Map ▸ Edit "
                  "equation…) for the editor. Type a formula and press Return; the 'on plane' "
-                 "radio picks the parameter the parameter plane sweeps; Add pole / Add zero; "
+                 "radio picks the parameter the parameter plane sweeps; "
                  "Undo / Redo (also in the Edit menu). Map ▸ Build and Map ▸ Forms hold the "
                  "builders and the form picker.", "Equation editor"),
     ControlEntry("note.settings_tabs", PANELS,
@@ -225,9 +225,9 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  KeyBinding(sequences=("Shift+Ctrl+E",))),
     ControlEntry("app.edit_equation", SHORTCUTS, "Edit equation… (the equation editor)", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+E",))),
-    ControlEntry("app.facts", SHORTCUTS, "Facts (this map at this a)", ANYWHERE,
+    ControlEntry("app.facts", SHORTCUTS, "Window ▸ Facts (this map at this a)", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+I",))),
-    ControlEntry("app.library", SHORTCUTS, "Library…", ANYWHERE,
+    ControlEntry("app.library", SHORTCUTS, "Window ▸ Library", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+L",))),
     ControlEntry("app.settings", SHORTCUTS, "Settings… (Rendering settings)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.Preferences, fallback=("Ctrl+,",))),
@@ -244,10 +244,10 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  "Period, Cycles, Targets, Lyapunov, L(a), Bifurcation measure", ANYWHERE,
                  KeyBinding(sequences=("Ctrl+1", "Ctrl+8"), is_range=True)),
     ControlEntry("app.dynamical_mode", SHORTCUTS,
-                 "Dynamical-plane mode, in View ▸ Dynamical plane order: Escape, Basins, "
-                 "Green's, Targets, Lyapunov", ANYWHERE,
+                 "Dynamical-plane mode, in View ▸ Dynamical plane order: Escape, Green's, "
+                 "Basins, Targets, Lyapunov", ANYWHERE,
                  KeyBinding(sequences=("Shift+Ctrl+1", "Shift+Ctrl+5"), is_range=True)),
-    ControlEntry("app.info", SHORTCUTS, "Open Controls & Shortcuts", ANYWHERE,
+    ControlEntry("app.info", SHORTCUTS, "Window ▸ Info (controls & shortcuts, this map)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.HelpContents, sequences=("F1",))),
 )
 
