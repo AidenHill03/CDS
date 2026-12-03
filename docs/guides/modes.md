@@ -1,6 +1,6 @@
 # View modes
 
-Each plane has a mode, chosen in **View ▸ Parameter plane** ($KEY_app_parameter_mode, in menu order) and **View ▸ Dynamical plane** ($KEY_app_dynamical_mode). The menus group the modes: escape and potential, attractors, and Lyapunov.
+Each plane has a mode, chosen in **View ▸ Parameter plane** and **View ▸ Dynamical plane**. The menus group the modes: escape and potential, attractors, and Lyapunov. With a plane active (the one you last clicked, outlined), the keys $KEY_plot_parameter_mode pick a parameter-plane mode and $KEY_plot_dynamical_mode a dynamical-plane mode, in menu order.
 
 ![Period on the parameter plane, Basins on the dynamical plane](img/view-modes.png)
 

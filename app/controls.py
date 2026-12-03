@@ -104,6 +104,8 @@ PARAMETER = "Parameter plane"
 ANYWHERE = "Anywhere in the window"
 
 _ARROWS = (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
+_DIGITS = (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3, Qt.Key.Key_4, Qt.Key.Key_5,
+           Qt.Key.Key_6, Qt.Key.Key_7, Qt.Key.Key_8, Qt.Key.Key_9)
 
 # ---- the registry ------------------------------------------------------------------------
 
@@ -130,8 +132,11 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  KeyBinding(QKeySequence.StandardKey.ZoomIn, sequences=("Ctrl+=",))),
     ControlEntry("app.zoom_out", NAVIGATING, "Zoom the focused pane out at its center", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.ZoomOut)),
-    ControlEntry("app.reset_view", NAVIGATING, "Reset the focused pane's view", ANYWHERE,
-                 KeyBinding(sequences=("Ctrl+0",))),
+    ControlEntry("plot.reset_view", NAVIGATING, "Reset the active plane's view", ANY_PANE,
+                 PlotKey((Qt.Key.Key_R,)), hint="reset view"),
+    ControlEntry("app.reset_view", NAVIGATING,
+                 "View ▸ Reset View: reset the active plane's view (R in the plane does the same)",
+                 ANYWHERE, KeyBinding(sequences=("Ctrl+0",))),
 
     # Working in the plot, by plane
     ControlEntry("plot.hover_readout", PLOT, "Show the point under the cursor in the header bar",
@@ -149,6 +154,14 @@ CONTROLS: tuple[ControlEntry, ...] = (
     ControlEntry("plot.alt_arrows_pan", PLOT,
                  "Pan by 10% of the view per press (on the dynamical plane too)", PARAMETER,
                  PlotKey(_ARROWS, modifiers=("alt",)), hint="pan"),
+    ControlEntry("plot.parameter_mode", PLOT,
+                 "Switch the plane's mode, in View ▸ Parameter plane order: Escape, Green's, "
+                 "Period, Cycles, Targets, Lyapunov, L(a), Bifurcation measure (number pad too)",
+                 PARAMETER, PlotKey(tuple(_DIGITS[:8])), hint="mode"),
+    ControlEntry("plot.dynamical_mode", PLOT,
+                 "Switch the plane's mode, in View ▸ Dynamical plane order: Escape, Green's, "
+                 "Basins, Targets, Lyapunov (number pad too)",
+                 DYNAMICAL, PlotKey(tuple(_DIGITS[:5])), hint="mode"),
     ControlEntry("note.coupled_off", PLOT,
                  "In Single view, clicking the parameter plane also switches that pane to "
                  "the dynamical plane (Escape) for the new a.", PARAMETER),
@@ -243,14 +256,6 @@ CONTROLS: tuple[ControlEntry, ...] = (
                  "Redo an Equation edit; in a plane, a change to a (in a text field: redo "
                  "typing)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.Redo)),
-    ControlEntry("app.parameter_mode", SHORTCUTS,
-                 "Parameter-plane mode, in View ▸ Parameter plane order: Escape, Green's, "
-                 "Period, Cycles, Targets, Lyapunov, L(a), Bifurcation measure", ANYWHERE,
-                 KeyBinding(sequences=("Ctrl+1", "Ctrl+8"), is_range=True)),
-    ControlEntry("app.dynamical_mode", SHORTCUTS,
-                 "Dynamical-plane mode, in View ▸ Dynamical plane order: Escape, Green's, "
-                 "Basins, Targets, Lyapunov", ANYWHERE,
-                 KeyBinding(sequences=("Shift+Ctrl+1", "Shift+Ctrl+5"), is_range=True)),
     ControlEntry("app.info", SHORTCUTS, "Window ▸ Info (controls & shortcuts, this map)", ANYWHERE,
                  KeyBinding(QKeySequence.StandardKey.HelpContents, sequences=("F1",))),
 )
@@ -306,6 +311,7 @@ _OTHER_MODIFIER_NAMES = {"ctrl": "Ctrl", "meta": "Meta", "alt": "Alt", "shift": 
 _OTHER_MODIFIER_ORDER = ("ctrl", "alt", "shift", "meta")
 
 _KEY_NAMES = {
+    **{k: str(i + 1) for i, k in enumerate(_DIGITS)}, Qt.Key.Key_R: "R",
     Qt.Key.Key_Left: "←", Qt.Key.Key_Right: "→", Qt.Key.Key_Up: "↑", Qt.Key.Key_Down: "↓",
     Qt.Key.Key_Plus: "+", Qt.Key.Key_Equal: "=", Qt.Key.Key_Minus: "−",
     Qt.Key.Key_Space: "Space", Qt.Key.Key_Escape: "Esc",
@@ -376,6 +382,8 @@ def _mouse_label(binding: MouseBinding, platform: str | None) -> str:
 def _plot_key_label(binding: PlotKey, platform: str | None) -> str:
     if set(binding.keys) == set(_ARROWS):
         keys = "←↑→↓"
+    elif len(binding.keys) > 2 and all(k in _DIGITS for k in binding.keys):
+        keys = f"{_KEY_NAMES[binding.keys[0]]} … {_KEY_NAMES[binding.keys[-1]]}"
     else:
         keys = " / ".join(_KEY_NAMES[k] for k in binding.keys)
     return _modifier_prefix(binding.modifiers, platform) + keys

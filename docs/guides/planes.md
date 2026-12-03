@@ -16,8 +16,9 @@ Everything is computed on the Riemann sphere: ∞ is an ordinary point, and its 
 ## Moving around
 
 - Drag (or middle-drag) to pan; scroll or pinch to zoom at the cursor; Shift-drag to zoom into a box. Esc cancels a drag in progress.
-- $KEY_app_zoom_in and $KEY_app_zoom_out zoom the focused plane at its centre; **View ▸ Reset View** ($KEY_app_reset_view) goes back to the plane's own framing.
+- $KEY_app_zoom_in and $KEY_app_zoom_out zoom the focused plane at its centre; $KEY_plot_reset_view (or **View ▸ Reset View**, $KEY_app_reset_view) goes back to the active plane's own framing.
 - On the parameter plane the arrow keys move *a*; Alt+arrows pan. On the dynamical plane the arrows pan by a tenth of the view.
+- The active plane is the one you last clicked; a thin outline marks it. Its keys — digits for its modes, R to reset its view, the arrows — never act while you are typing in a field.
 - Zooming has a floor near 10<sup>−14</sup> of the coordinates in view: below it neighbouring pixels round to the same double-precision number, and a warning says so.
 
 ## Couple and Single view

@@ -1626,6 +1626,11 @@ def pane_hint(render_mode: str, coupled: bool, platform: str | None = None) -> s
     return " · ".join(parts)
 
 
+# The plane's own digit keys (top row and number pad: the pad's KeypadModifier
+# is stripped by ImageView._plain_modifiers) -> 1..9.
+_MODE_DIGIT_KEYS = {getattr(Qt.Key, f"Key_{n}"): n for n in range(1, 10)}
+
+
 class ImageView(QWidget):
     """The single image pane: displays the current render, and owns every
     mouse/wheel/pinch interaction (drag pan, Shift-drag box zoom, scroll/pinch zoom) and,
@@ -1727,6 +1732,11 @@ class ImageView(QWidget):
     # Shift+Space in a dynamical pane: "Run N" with the orbit panel's N, which
     # only the window knows (see SandboxWindow._on_run_n_requested).
     run_n_requested = Signal()
+    # Bare keys on the plane itself (never while typing: a text field has
+    # the focus then, not this widget): a digit 1-9 asks for that mode of
+    # this plane's kind, R for a reset of this plane's view.
+    mode_key_pressed = Signal(int)
+    reset_view_requested = Signal()
 
     def __init__(self, pane: Pane, session: Session, parent: QWidget | None = None):
         super().__init__(parent)
@@ -3041,6 +3051,18 @@ class ImageView(QWidget):
             self.zoom_at_center(1.0 / KEY_ZOOM_FACTOR)
             event.accept()
             return
+        if mods == Qt.KeyboardModifier.NoModifier:
+            digit = _MODE_DIGIT_KEYS.get(key)
+            if digit is not None:
+                event.accept()
+                if not event.isAutoRepeat():
+                    self.mode_key_pressed.emit(digit)
+                return
+            if key == Qt.Key.Key_R:
+                event.accept()
+                if not event.isAutoRepeat():
+                    self.reset_view_requested.emit()
+                return
         if key in _ORBIT_STEP_KEYS and self.pane.render_mode not in PARAMETER_PLANE_MODES:
             if (mods & _RUN_N_MODIFIERS) == _RUN_N_MODIFIERS:
                 self.run_n_requested.emit()
@@ -3796,6 +3818,8 @@ class SandboxWindow(QMainWindow):
             # param_changed, not a reuse of it.
             view.param_nudged.connect(self._on_param_nudged)
             view.run_n_requested.connect(lambda v=view: v.step_orbit(self.orbit_panel.run_n()))
+            view.mode_key_pressed.connect(lambda digit, p=pane: self._on_plane_digit(p, digit))
+            view.reset_view_requested.connect(lambda p=pane: self._on_plane_reset(p))
             # Keeps the "Orbit seed z0" field showing the CURRENT z0
             # whenever one is seeded via a dynamical-plane click (P6's
             # "symmetry of input": the click path must populate the
@@ -4054,14 +4078,16 @@ class SandboxWindow(QMainWindow):
         self.dynamical_mode_menu = self.view_menu.addMenu("Dynamical plane")
         self._mode_groups: dict[str, QActionGroup] = {}
         self.mode_group_headers: dict[str, list[str]] = {}
-        for plane, menu, order, control_id in (
-                ("parameter", self.parameter_mode_menu, VIEW_PARAMETER_MODES, "app.parameter_mode"),
-                ("dynamical", self.dynamical_mode_menu, VIEW_DYNAMICAL_MODES, "app.dynamical_mode")):
+        # Each mode shows its digit -- the bare key that picks it on the
+        # active plane (ImageView's own key handling, never a QAction
+        # shortcut: "\t1" is display text only, so a digit typed into a
+        # text field can never reach these). See controls' plot.*_mode.
+        for plane, menu, order in (
+                ("parameter", self.parameter_mode_menu, VIEW_PARAMETER_MODES),
+                ("dynamical", self.dynamical_mode_menu, VIEW_DYNAMICAL_MODES)):
             group = QActionGroup(self)
             group.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
             self._mode_groups[plane] = group
-            first = controls.entry(control_id).binding.sequences[0]   # "Ctrl+1" / "Shift+Ctrl+1"
-            prefix = first[:-1]
             self.mode_group_headers[plane] = []
             for index, mode in enumerate(order):
                 # A disabled header item before each group (native macOS
@@ -4074,10 +4100,9 @@ class SandboxWindow(QMainWindow):
                     menu.addAction(header).setEnabled(False)
                     self.mode_group_headers[plane].append(header)
                 label, tooltip = MODE_LABELS[mode]
-                action = menu.addAction(VIEW_MODE_MENU_LABELS.get(mode, label))
+                action = menu.addAction(f"{VIEW_MODE_MENU_LABELS.get(mode, label)}\t{index + 1}")
                 action.setCheckable(True)
                 action.setToolTip(tooltip)
-                action.setShortcut(QKeySequence(f"{prefix}{index + 1}"))
                 action.triggered.connect(lambda _c=False, m=mode: self.set_mode(m))
                 group.addAction(action)
                 self.mode_actions[mode] = action
@@ -4117,7 +4142,9 @@ class SandboxWindow(QMainWindow):
         self.single_view_action.toggled.connect(
             lambda checked: self.coupled_view_action.setChecked(not checked))
         self.view_menu.addSeparator()
-        self.reset_view_action = self.view_menu.addAction("Reset View")
+        # Shows R (the plane's own key, display text only); ⌘0 / Ctrl+0 is
+        # its real, window-wide shortcut.
+        self.reset_view_action = self.view_menu.addAction("Reset View\tR")
         self.reset_view_action.triggered.connect(self._reset_view)
         self.reset_view_action.setShortcuts(controls.key_sequences("app.reset_view"))
         # Zoom the FOCUSED pane about its center (the plot's own +/- keys do
@@ -4205,6 +4232,9 @@ class SandboxWindow(QMainWindow):
         self._update_pane_focus_styling()
         self._sync_mode_controls()
         self._sync_orbit_panel()
+        # The active plane at launch is the parameter plane, and it has the
+        # keyboard: its digit keys and R work before the first click.
+        self._focused_pane.image_view.setFocus(Qt.FocusReason.OtherFocusReason)
 
     # ---- menu helpers ------------------------------------------------------------------
     def show_welcome(self) -> None:
@@ -4259,6 +4289,23 @@ class SandboxWindow(QMainWindow):
             if (pane.render_mode in PARAMETER_PLANE_MODES) == parameter:
                 return pane
         return self._focused_pane
+
+    def _on_plane_digit(self, pane: Pane, digit: int) -> None:
+        """A bare digit on a plane: that plane's mode number `digit`, in its
+        View submenu's order (1-8 on a parameter plane, 1-5 on a dynamical
+        one); a digit past the plane's mode count does nothing."""
+        modes = (VIEW_PARAMETER_MODES if pane.render_mode in PARAMETER_PLANE_MODES
+                 else VIEW_DYNAMICAL_MODES)
+        if not 1 <= digit <= len(modes):
+            return
+        self._set_focused_pane(pane)
+        if pane.render_mode != modes[digit - 1]:
+            self._on_mode_changed(pane, modes[digit - 1])
+
+    def _on_plane_reset(self, pane: Pane) -> None:
+        """R on a plane: reset that plane's view (View ▸ Reset View)."""
+        self._set_focused_pane(pane)
+        self._reset_view()
 
     def set_mode(self, mode: str) -> None:
         """View ▸ Parameter plane / Dynamical plane ▸ mode."""

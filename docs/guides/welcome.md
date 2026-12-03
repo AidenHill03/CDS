@@ -2,7 +2,7 @@ A sandbox for the dynamics of rational maps, on the Riemann sphere throughout: â
 
 **The two planes.** The parameter plane (left) has one pixel per value of the parameter *a*; the dynamical plane (right) has one pixel per starting point *z*, for the current *a*. Click the parameter plane to set *a*: the dynamical plane follows. Click the dynamical plane to seed an orbit there; the bar that appears at its bottom steps and runs it.
 
-**Moving around.** Drag to pan, scroll or pinch to zoom, Shift-drag to zoom into a box. $KEY_app_reset_view resets the view.
+**Moving around.** Drag to pan, scroll or pinch to zoom, Shift-drag to zoom into a box. $KEY_plot_reset_view resets the view of the plane you last clicked, and the digit keys switch its mode.
 
 **The formula.** The header bar shows the map, f(z) and *a*. Click f(z) ($KEY_app_edit_equation) to edit it: type a formula such as `z^2 + c` or `cz^3 + 1` and press Return.
 
