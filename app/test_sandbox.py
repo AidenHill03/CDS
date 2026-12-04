@@ -1329,7 +1329,7 @@ def main() -> None:
           "the menu bar is File, Edit, Map, View, Points, Render, Window, Help, in that order")
     view_action_texts = [a.text() for a in window.view_menu.actions() if a.text()]
     check(view_action_texts == ["Parameter plane", "Dynamical plane", "Layers", "Couple view",
-                                "Single view", "Reset View", "Zoom In", "Zoom Out",
+                                "Single view", "Reset View\tR", "Zoom In", "Zoom Out",
                                 "Plane labels", "Reset Layout"],
           "the View menu: the two planes' modes, Layers, Couple / Single view, the view "
           "actions, Facts, Plane labels, Reset Layout")
@@ -2891,14 +2891,15 @@ def main() -> None:
     window.zoom_out_action.trigger()
     check(abs(focused_view.pane.viewport.scale - 1.0) < 1e-12, "View > Zoom Out undoes it")
 
-    print("\nkeyboard: mode shortcuts (View ▸ Parameter plane / Dynamical plane):")
+    print("\nView ▸ Parameter plane / Dynamical plane: each mode shows its plane digit:")
     pmodes, dmodes = sandbox_module.VIEW_PARAMETER_MODES, sandbox_module.VIEW_DYNAMICAL_MODES
-    check([window.mode_actions[m].shortcut() for m in pmodes]
-          == [QKeySequence(f"Ctrl+{i + 1}") for i in range(len(pmodes))]
-          and [window.mode_actions[m].shortcut() for m in dmodes]
-          == [QKeySequence(f"Shift+Ctrl+{i + 1}") for i in range(len(dmodes))],
-          "Ctrl/Cmd+1..8 are the parameter-plane modes and Shift+Ctrl/Cmd+1..5 the "
-          "dynamical-plane modes, in menu order")
+    check([window.mode_actions[m].text().split("\t")[1] for m in pmodes]
+          == [str(i + 1) for i in range(len(pmodes))]
+          and [window.mode_actions[m].text().split("\t")[1] for m in dmodes]
+          == [str(i + 1) for i in range(len(dmodes))]
+          and all(window.mode_actions[m].shortcut().isEmpty() for m in pmodes + dmodes),
+          "1..8 label the parameter-plane modes and 1..5 the dynamical-plane modes, in menu "
+          "order -- display text only, not application shortcuts")
     window.coupled_view_action.setChecked(True)
     window.mode_combo.setCurrentText("parameter")
     window.mode_combo2.setCurrentText("julia")
@@ -3171,16 +3172,27 @@ def main() -> None:
         lib._list.itemDoubleClicked.emit(lib._list.currentItem())
         return loaded == [1]
 
-    def agree_modes(control_id, modes, pane, other_mode):
-        first, last = reg.entry(control_id).binding.sequences
-        ok = ([window.mode_actions[m].shortcut() for m in modes]
-              == [QKeySequence(f"{first[:-1]}{i + 1}") for i in range(len(modes))]
-              and QKeySequence(last) == window.mode_actions[modes[-1]].shortcut())
+    def agree_plane_modes(control_id, modes, start_mode):
+        """Each digit of the entry, pressed on a plane showing that kind of
+        plane, picks the mode at that position; the View menu shows it."""
         window.coupled_view_action.setChecked(True)
-        window.mode_actions[modes[1]].trigger()
-        ok = ok and pane.render_mode == modes[1]
-        window.mode_actions[modes[0]].trigger()
-        return ok and pane.render_mode == modes[0]
+        pane = window.pane
+        keys = reg.entry(control_id).binding.keys
+        ok = len(keys) == len(modes)
+        for i, (key, mode) in enumerate(zip(keys, modes)):
+            window._on_mode_changed(pane, start_mode)
+            pane.image_view.keyPressEvent(_key(key))
+            ok = ok and pane.render_mode == mode
+            ok = ok and window.mode_actions[mode].text().endswith(f"\t{i + 1}") \
+                and window.mode_actions[mode].shortcut().isEmpty()
+        window._on_mode_changed(pane, "parameter")
+        return ok
+
+    def agree_plane_reset():
+        view = window._focused_pane.image_view
+        view.pane.viewport = cdx.Viewport(complex(5, 5), 1e-3, view.pane.viewport.resolution)
+        view.keyPressEvent(_key(Qt.Key.Key_R, text="r"))
+        return view.pane.viewport.scale > 1e-3 and window.reset_view_action.text() == "Reset View\tR"
 
     def agree_window(action, window_, control_id):
         window_.hide()
@@ -3226,12 +3238,11 @@ def main() -> None:
         "app.settings": lambda: agree_action(window.settings_action, "app.settings"),
         "app.undo": lambda: agree_action(window.undo_action, "app.undo"),
         "app.redo": lambda: agree_action(window.redo_action, "app.redo"),
-        "app.parameter_mode": lambda: agree_modes("app.parameter_mode",
-                                                  sandbox_module.VIEW_PARAMETER_MODES, window.pane,
-                                                  "julia"),
-        "app.dynamical_mode": lambda: agree_modes("app.dynamical_mode",
-                                                  sandbox_module.VIEW_DYNAMICAL_MODES, window.pane2,
-                                                  "parameter"),
+        "plot.parameter_mode": lambda: agree_plane_modes(
+            "plot.parameter_mode", sandbox_module.VIEW_PARAMETER_MODES, "parameter"),
+        "plot.dynamical_mode": lambda: agree_plane_modes(
+            "plot.dynamical_mode", sandbox_module.VIEW_DYNAMICAL_MODES, "julia"),
+        "plot.reset_view": agree_plane_reset,
         "app.edit_equation": agree_edit_equation,
         "app.command_box": lambda: agree_window(window.command_box_action, window.command_box,
                                                 "app.command_box"),
@@ -3266,7 +3277,8 @@ def main() -> None:
           "each plane's corner label names its plane and mode (\"parameter · Escape\")")
     check(sandbox_module.ImageView.CORNER_LABEL_PX == 11, "the corner label is ~11 px")
     def mode_menu(menu):
-        return [a.text() if a.isEnabled() else f"[{a.text()}]" for a in menu.actions() if a.text()]
+        return [a.text().split("\t")[0] if a.isEnabled() else f"[{a.text()}]"
+                for a in menu.actions() if a.text()]
     check(mode_menu(window.parameter_mode_menu)
           == ["[Escape & potential]", "Escape", "Green's", "[Attractors]", "Period", "Cycles",
               "Targets", "[Lyapunov]", "Lyapunov", "L(a)", "Bifurcation measure"]
@@ -3351,6 +3363,79 @@ def main() -> None:
     chips2 = window.image_view2.readout_chips()
     check(chips2[0] == ("z₀", "0.5500 − 0.3500i") and chips2[1][1].startswith("n 3"),
           "dynamical pane readout chips: z0, then n and the orbit's fate")
+
+    print("\nplane keys: bare digits and R act on the active plane:")
+    window.coupled_view_action.setChecked(True)
+    window._on_mode_changed(window.pane, "parameter")
+    window._on_mode_changed(window.pane2, "julia")
+    window._set_focused_pane(window.pane)
+    window.pane.image_view.keyPressEvent(_key(Qt.Key.Key_3, text="3"))
+    check(window.pane.render_mode == "parameter_period" and window.pane2.render_mode == "julia",
+          "3 on the parameter plane: Period there, the dynamical plane untouched")
+    window.pane2.image_view.keyPressEvent(_key(Qt.Key.Key_3, text="3"))
+    check(window.pane2.render_mode == "basin" and window.pane.render_mode == "parameter_period"
+          and window._focused_pane is window.pane2,
+          "the same 3 on the dynamical plane: Basins there (and it becomes the active plane)")
+    window.pane2.image_view.keyPressEvent(_key(Qt.Key.Key_1, KEYPAD, text="1"))
+    check(window.pane2.render_mode == "julia", "a number-pad 1 counts too")
+    window.pane2.image_view.keyPressEvent(_key(Qt.Key.Key_9, text="9"))
+    window.pane2.image_view.keyPressEvent(_key(Qt.Key.Key_6, text="6"))
+    check(window.pane2.render_mode == "julia",
+          "9 (and 6) on the dynamical plane do nothing: it has 5 modes")
+    window.pane.image_view.keyPressEvent(_key(Qt.Key.Key_8, text="8"))
+    check(window.pane.render_mode == "parameter_bifurcation", "8 on the parameter plane: Bifurcation")
+    window._on_mode_changed(window.pane, "parameter")
+    v1, v2 = window.pane.viewport, window.pane2.viewport
+    window.pane.viewport = cdx.Viewport(complex(3, 3), 1e-4, v1.resolution)
+    window.pane2.viewport = cdx.Viewport(complex(3, 3), 1e-4, v2.resolution)
+    window.pane.image_view.keyPressEvent(_key(Qt.Key.Key_R, text="r"))
+    check(window.pane.viewport.scale > 1e-4 and window.pane2.viewport.scale == 1e-4,
+          "R resets the active plane's view only")
+    window._reset_view()
+    window._set_focused_pane(window.pane2)
+    window._reset_view()
+    window._set_focused_pane(window.pane)
+    check(all(window.mode_actions[m].shortcut().isEmpty() for m in window.mode_actions)
+          and window.reset_view_action.shortcuts() == reg.key_sequences("app.reset_view"),
+          "no mode is an application shortcut any more; Reset View keeps ⌘0 / Ctrl+0")
+
+    print("\nplane keys never act while typing:")
+    window.show()
+    QApplication.processEvents()
+
+    def typed_into(field, text):
+        modes = (window.pane.render_mode, window.pane2.render_mode)
+        views = (window.pane.viewport.scale, window.pane2.viewport.scale)
+        window.pane.viewport = cdx.Viewport(complex(3, 3), 1e-4, window.pane.viewport.resolution)
+        field.clear()
+        field.setFocus()
+        QApplication.processEvents()
+        QTest.keyClicks(field, text)
+        QApplication.processEvents()
+        ok = (field.text() == text and (window.pane.render_mode, window.pane2.render_mode) == modes
+              and window.pane.viewport.scale == 1e-4)
+        window._set_focused_pane(window.pane)
+        window._reset_view()
+        del views
+        return ok
+
+    window.edit_equation()
+    QApplication.processEvents()
+    editor_field = window.equation_panel._formula_edit
+    check(typed_into(editor_field, "3r2"), "digits and r typed into the formula editor are text")
+    editor_field.clear()
+    window.equation_popover.hide()
+    window.command_box.open()
+    check(typed_into(window.command_box.field, "r12"), "...and into the ⌘K box")
+    window.command_box.hide()
+    window.image_view2.seed_orbit(complex(0.1, 0.1))
+    window.image_view2.orbit_overlay.set_expanded(True)
+    check(typed_into(window.image_view2.orbit_overlay.z0_field.line_edit, "2r5"),
+          "...and into the orbit bar's z₀ field")
+    window.image_view2.orbit_overlay.set_expanded(False)
+    window.image_view2.clear_orbit()
+    window.image_view2.seed_orbit(complex(0.55, -0.35))
+    window.image_view2.step_orbit(3)
 
     print("\nthe orbit overlay (the readout bar, editable on click):")
     v2 = window.image_view2

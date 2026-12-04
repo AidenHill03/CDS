@@ -78,6 +78,7 @@ def menu_commands(menu_bar: QMenuBar) -> list[Candidate]:
     out: list[Candidate] = []
 
     def clean(text: str) -> str:
+        text = text.split("\t", 1)[0]   # "Escape\t1": the part after a tab is a key label
         return text.replace("&&", "\0").replace("&", "").replace("\0", "&").strip()
 
     def walk(menu: QMenu, path: list[str]) -> None:
@@ -93,6 +94,8 @@ def menu_commands(menu_bar: QMenuBar) -> list[Candidate]:
                 continue
             label = SEP.join(path + [text.rstrip(".").rstrip("…")])
             keys = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+            if "\t" in action.text():   # a plane key shown in the menu ("1", "R")
+                keys = action.text().split("\t", 1)[1] + (f" / {keys}" if keys else "")
             out.append(Candidate("command", label, keys, action.trigger))
 
     tops = _submenus(menu_bar)

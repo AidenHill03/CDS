@@ -119,7 +119,8 @@ def main() -> None:
     check(all(name in texts["library"] for name in sandbox_module.PRESET_FAMILY_NAMES),
           "Library lists every preset family")
     check(controls.binding_label(controls.entry("app.edit_equation").binding) in texts["formula"]
-          and controls.binding_label(controls.entry("app.parameter_mode").binding) in texts["modes"],
+          and controls.binding_label(controls.entry("plot.parameter_mode").binding) in texts["modes"]
+          and controls.binding_label(controls.entry("plot.reset_view").binding) in texts["welcome"],
           "shortcuts are written from the registry, for this platform")
 
     print("\nHelp ▸ Guides in the window:")

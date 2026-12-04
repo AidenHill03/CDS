@@ -67,6 +67,26 @@ def main() -> None:
     info = controls.key_sequences("app.info")
     check(QKeySequence("F1") in info and len(info) == len(set(s.toString() for s in info)),
           "Info is bound to F1 on every platform, without duplicates (F1 IS HelpContents on Windows)")
+    check(not any(s.matches(QKeySequence(t)) == QKeySequence.SequenceMatch.ExactMatch
+                  for s in info for t in ("Ctrl+?", "Shift+Ctrl+/")),
+          "Info is not ⌘? -- macOS keeps ⇧⌘/ for Show Help menu, so it never reaches the app")
+
+    print("\nno binding is a system shortcut (macOS / Windows):")
+    # In Qt's portable text, Ctrl is ⌘ and Meta is ⌃ on macOS; on Windows Meta is the Win key.
+    reserved = ["Shift+Ctrl+3", "Shift+Ctrl+4", "Shift+Ctrl+5", "Shift+Ctrl+6", "Ctrl+Space",
+                "Meta+Space", "Meta+Left", "Meta+Right", "Meta+Up", "Meta+Down", "Alt+Ctrl+D",
+                "Alt+Ctrl+8", "Alt+Ctrl+Esc", "Ctrl+H", "Alt+Ctrl+H", "Ctrl+M", "Ctrl+Q",
+                "Meta+Ctrl+F", "Meta+Ctrl+Q", "Ctrl+Tab", "Ctrl+`", "Ctrl+?", "Shift+Ctrl+/",
+                "Alt+Tab", "Alt+F4"]
+    reserved_seqs = [QKeySequence(t) for t in reserved]
+    clashes = [(e.id, s.toString()) for e in controls.CONTROLS
+               if isinstance(e.binding, KeyBinding)
+               for s in controls.key_sequences(e.id)
+               if s in reserved_seqs or s[0].keyboardModifiers() & Qt.KeyboardModifier.MetaModifier]
+    check(not clashes, f"no application shortcut is a macOS/Windows system shortcut or Win+… ({clashes})")
+    check(all(set(e.binding.modifiers) <= {"alt", "shift"} for e in controls.CONTROLS
+              if isinstance(e.binding, PlotKey)),
+          "plane keys use no ⌘/Ctrl/⌃/Win modifier (so ⌃←/→, ⌘Space etc. stay the system's)")
     check(controls.plot_modifiers("plot.alt_arrows_pan") == Qt.KeyboardModifier.AltModifier
           and controls.plot_modifiers("plot.shift_space_run") == Qt.KeyboardModifier.ShiftModifier
           and controls.plot_modifiers("plot.space_step") == Qt.KeyboardModifier.NoModifier,
@@ -90,9 +110,11 @@ def main() -> None:
     check(key_sequence_label(QKeySequence("Meta+Alt+Left"), mac) == "⌃⌥←",
           "Meta is the Control key (⌃), arrows are symbols")
     check(key_sequence_label(QKeySequence("Ctrl++"), mac) == "⌘+", "a '+' key survives: ⌘+")
-    check(binding_label(controls.entry("app.parameter_mode").binding, mac) == "⌘1 … ⌘8"
-          and binding_label(controls.entry("app.dynamical_mode").binding, mac) == "⇧⌘1 … ⇧⌘5",
-          "a range is written first … last (the mode shortcuts)")
+    check(binding_label(controls.entry("plot.parameter_mode").binding, mac) == "1 … 8"
+          and binding_label(controls.entry("plot.dynamical_mode").binding, mac) == "1 … 5"
+          and binding_label(controls.entry("plot.reset_view").binding, mac) == "R"
+          and binding_label(controls.entry("app.reset_view").binding, mac) == "⌘0",
+          "the plane keys are bare: 1 … 8 and 1 … 5 for the modes, R to reset (⌘0 too)")
 
     print("\nlabels, Windows (platform injected as 'win32'):")
     win = "win32"
@@ -106,10 +128,18 @@ def main() -> None:
     check(key_sequence_label(QKeySequence("Ctrl+E"), win) == "Ctrl+E", "Ctrl+E")
     check(key_sequence_label(QKeySequence("Shift+Ctrl+Z"), win) == "Ctrl+Shift+Z",
           "Ctrl+Shift+Z (Ctrl first)")
-    check(binding_label(controls.entry("app.parameter_mode").binding, win) == "Ctrl+1 … Ctrl+8"
-          and binding_label(controls.entry("app.dynamical_mode").binding, win)
-          == "Ctrl+Shift+1 … Ctrl+Shift+5",
-          "Ctrl+1 … Ctrl+8, Ctrl+Shift+1 … Ctrl+Shift+5")
+    check(binding_label(controls.entry("plot.parameter_mode").binding, win) == "1 … 8"
+          and binding_label(controls.entry("plot.dynamical_mode").binding, win) == "1 … 5"
+          and binding_label(controls.entry("plot.reset_view").binding, win) == "R",
+          "the same bare plane keys on Windows (no modifier)")
+    check(not any(isinstance(e.binding, controls.KeyBinding)
+                  and any(QKeySequence(s)[0].keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier
+                          and QKeySequence(s)[0].keyboardModifiers() & Qt.KeyboardModifier.ControlModifier
+                          and QKeySequence(s)[0].key() in (Qt.Key.Key_3, Qt.Key.Key_4, Qt.Key.Key_5,
+                                                           Qt.Key.Key_6)
+                          for s in e.binding.sequences)
+                  for e in controls.CONTROLS),
+          "no application shortcut is ⇧⌘3/4/5/6 (macOS takes them for screenshots)")
 
     print("\nlabels, running platform:")
     seq = QKeySequence("Shift+Ctrl+Z")

@@ -77,7 +77,7 @@ def constants(platform: str | None = None) -> dict[str, str]:
         "PRESET_COUNT": str(len(PRESET_FAMILY_NAMES)),
     }
     for entry in controls.CONTROLS:
-        if isinstance(entry.binding, controls.KeyBinding):
+        if isinstance(entry.binding, (controls.KeyBinding, controls.PlotKey)):
             key = "KEY_" + entry.id.replace(".", "_")
             values[key] = controls.binding_label(entry.binding, platform)
     return values

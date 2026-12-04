@@ -35,9 +35,9 @@ def main() -> None:
     check(PRODUCT_NAME in text, "the product name appears")
     check(VERSION in text, "the version string appears")
     from app.version import bundle_version
-    check(VERSION == "1.0.0-rc.1" and bundle_version() == "1.0.0"
+    check(VERSION == "1.0.0-rc.2" and bundle_version() == "1.0.0"
           and bundle_version("2.3.4") == "2.3.4" and bundle_version("1.2.0+local") == "1.2.0",
-          "1.0.0-rc.1; the bundle version (CFBundleShortVersionString) is its numeric part")
+          "1.0.0-rc.2; the bundle version (CFBundleShortVersionString) is its numeric part")
     check(AUTHOR in text, "the author appears")
     check("Capabilities:" in text, "a capabilities section is present")
     check("Roadmap:" in text, "a roadmap section is present")

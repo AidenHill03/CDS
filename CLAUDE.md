@@ -122,7 +122,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=cdx/build python -m modules.approximation.t
 
 ## Current state
 
-1.0 (release candidate 1.0.0-rc.1). C++ core (`cdx/`): threaded renderer for
+1.0 (release candidate 1.0.0-rc.2). C++ core (`cdx/`): threaded renderer for
 every escape, potential, basin, period, cycle-count, targets, Lyapunov, L(a)
 and bifurcation-measure mode in both planes; rational maps parsed from typed
 formulas (`rational_parser`, implicit multiplication) and reduced by common

@@ -250,7 +250,7 @@ def main() -> None:
     wait_for(app, settled)
 
     print("\nL(a) and the bifurcation measure in the window (Part 3):")
-    check([a.text() for a in window.parameter_mode_menu.actions()][-2:]
+    check([a.text().split("\t")[0] for a in window.parameter_mode_menu.actions()][-2:]
           == ["L(a)", "Bifurcation measure"],
           "L(a) and the bifurcation measure end View ▸ Parameter plane")
     actions["parameter_lyapunov_exponent"].trigger()

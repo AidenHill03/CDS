@@ -65,15 +65,18 @@ the engine, and Window for Facts, Library and Info, each its own window.
 ⌘K / Ctrl+K opens a command box that runs any menu command, loads a
 Library family or applies a formula, by fuzzy name.
 
-Help ▸ Welcome and Help ▸ Guides explain each feature; the guides'
+Help ▸ Welcome and Help ▸ Guides explain each feature, and Help ▸ Send
+Feedback… reports a bug or an idea; the guides'
 text is in [`docs/guides/`](docs/guides/).
 
 ## Controls
 
 Drag to pan, Shift-drag to zoom into a box, scroll or pinch to zoom at the
 cursor, and click to seed an orbit (dynamical plane) or set `a` (parameter
-plane). Esc cancels a drag. With a plot focused, arrow keys pan (or nudge
-`a` on the parameter plane), `+`/`-` zoom, and Space steps the orbit;
+plane). Esc cancels a drag. With a plane active (the one you last clicked),
+the digit keys pick its mode (1–8 on the parameter plane, 1–5 on the
+dynamical plane, in View-menu order), R resets its view, arrow keys pan (or
+nudge `a` on the parameter plane), `+`/`-` zoom, and Space steps the orbit;
 click the orbit bar at the bottom of the dynamical plane to step, run or
 re-seed it.
 

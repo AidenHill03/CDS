@@ -62,6 +62,12 @@ class WelcomeDialog(QDialog):
         self.tour.setTextFormat(Qt.TextFormat.MarkdownText)
         self.tour.setText(tour_text())
         layout.addWidget(self.tour)
+        from app.feedback import footer_text
+        self.footer = QLabel(footer_text(), self)
+        self.footer.setProperty("role", "caption")
+        self.footer.setWordWrap(True)
+        self.footer.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.footer)
         self.dont_show = QCheckBox("Don't show again", self)
         self.dont_show.setChecked(not should_show_welcome(settings) and settings is not None)
         self.dont_show.toggled.connect(self._store)
